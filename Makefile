@@ -20,6 +20,7 @@ ROBOTICS_ARGS ?=
 # The restaurant example's work folder, and the extras its warehouse layer needs (dbt, and the Excel reader).
 WAREHOUSE_DIR ?= $(DEMO_DIR)/restaurant
 WAREHOUSE_HINT := pip install "local-data-platform[dbt,excel]"
+DBT_HINT := pip install "local-data-platform[dbt]"
 
 # The JVM demos and tests. scala-cli provisions its own JDK (Temurin 17) and the Maven jars on first use.
 SCALA_CLI ?= $(firstword $(shell command -v scala-cli 2>/dev/null) $(wildcard $(HOME)/.local/bin/scala-cli) scala-cli)
@@ -35,7 +36,7 @@ REST_DIR     ?= $(DEMO_DIR)/rest
 REST_CONFIG  ?= $(REST_DIR)/rides_rest.json
 
 .PHONY: help all install lint test demo build smoke docs serve-docs generate-docs clean \
-	demo-robotics demo-agent demo-warehouse demo-orchestration demo-gold demo-monitor demo-spark demo-rest demo-all spark-test rest-test \
+	demo-robotics demo-agent demo-warehouse demo-orchestration demo-gold demo-monitor demo-bi demo-spark demo-rest demo-all spark-test rest-test \
 	dbt-test \
 	check-scala-cli
 
@@ -60,12 +61,16 @@ help:
 	@echo "  demo-monitor   Run the restaurant example's monitoring layer into ./$(WAREHOUSE_DIR): a late table, a short batch,"
 	@echo "                 a new column and a revenue drop raise alerts, a fresh batch resolves them, and ldp status shows"
 	@echo "                 one screen (the revenue step runs when the dbt extra is installed)"
+	@echo "  demo-bi        Run the restaurant example's bi layer into ./$(WAREHOUSE_DIR): the gold tables, two reports checked and built"
+	@echo "                 into a site, the daily report sent twice to a stub of Slack, and a DuckDB file for BI tools (needs the"
+	@echo "                 dbt extra, and no network)"
 	@echo "  demo-spark     Run the Scala Spark job on the demo table, then read its output back with pyiceberg"
 	@echo "                 (needs scala-cli)"
 	@echo "  demo-rest      Start the Iceberg REST catalog fixture ($(REST_FIXTURE)) on port $(REST_PORT), run a"
 	@echo "                 REST-backed demo config against it, then stop it (needs scala-cli)"
 	@echo "  demo-all       demo, demo-robotics, demo-agent, demo-orchestration and demo-monitor, plus demo-warehouse and demo-gold when"
-	@echo "                 dbt and the Excel reader are installed, and demo-spark and demo-rest when scala-cli is found"
+	@echo "                 dbt and the Excel reader are installed, demo-bi when dbt is installed, and demo-spark and demo-rest when"
+	@echo "                 scala-cli is found"
 	@echo "  spark-test     Run the opt-in Spark integration tests (LDP_RUN_SPARK=1 pytest -m spark)"
 	@echo "  rest-test      Run the opt-in REST catalog integration tests (LDP_RUN_REST=1 pytest -m rest)"
 	@echo "  dbt-test       Run the tests that need the dbt extra (pytest -m dbt; offline, install .[dev,dbt] first)"
@@ -141,6 +146,11 @@ demo-gold: $(DEMO_CONFIG)
 # not. With LDP_SLACK_WEBHOOK set the alerts also go to Slack, and without it the demo is fully offline.
 demo-monitor: $(DEMO_CONFIG)
 	$(PY) examples/restaurant/run.py --workdir $(WAREHOUSE_DIR) --layer monitoring
+
+# The bi layer needs the dbt extra and not the Excel reader, and prints the install command without dbt. It is offline:
+# the one connection it opens is to a stub of Slack on 127.0.0.1, for the report that it sends.
+demo-bi: $(DEMO_CONFIG)
+	$(PY) examples/restaurant/run.py --workdir $(WAREHOUSE_DIR) --layer bi
 
 # The Scala job reads demo.rides from the demo's SQLite catalog, prints revenue by city per day and the
 # snapshot history, and writes demo.rides_by_city_day, which pyiceberg then reads back.
@@ -220,6 +230,11 @@ demo-all:
 	fi
 	$(MAKE) demo-orchestration
 	$(MAKE) demo-monitor
+	@if $(PY) -c "import dbt.cli.main, dbt.adapters.duckdb" 2>/dev/null; then \
+		$(MAKE) demo-bi; \
+	else \
+		echo '--> Skipping demo-bi: the dbt extra is not installed. Install it: $(DBT_HINT)'; \
+	fi
 	@if command -v "$(SCALA_CLI)" >/dev/null 2>&1; then \
 		$(MAKE) demo-spark demo-rest; \
 	else \

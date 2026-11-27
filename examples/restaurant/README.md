@@ -16,7 +16,7 @@ This is the `warehouse` layer. It is the first layer of an example that the late
 `--layer` runs one layer, and the layers that it needs first. Without the `dbt` or the `excel`
 extra, `run.py` says which one to install and exits with 1. The design is in [PRD.md](PRD.md), and the
 [warehousing guide](../../docs/warehousing.md) does the same steps by hand with the `ldp` commands. The second layer,
-`orchestration`, is [below](#the-orchestration-layer), and the third, `gold`, is [below that](#the-gold-layer). The [gold layer guide](../../docs/gold.md) does the steps of the third layer by hand. The fourth, `monitoring`, is [after that](#the-monitoring-layer), and the [monitoring guide](../../docs/monitoring.md) does its steps by hand.
+`orchestration`, is [below](#the-orchestration-layer), and the third, `gold`, is [below that](#the-gold-layer). The [gold layer guide](../../docs/gold.md) does the steps of the third layer by hand. The fourth, `monitoring`, is [after that](#the-monitoring-layer), and the [monitoring guide](../../docs/monitoring.md) does its steps by hand. The fifth, `bi`, is [the last one](#the-bi-layer).
 
 ## What happens
 
@@ -398,6 +398,48 @@ The [monitoring guide](../../docs/monitoring.md) does the same steps by hand wit
 for each monitor, the history, the status screen, a cron and a launchd recipe that looks every 15 minutes, a Healthchecks.io
 heartbeat, and what a monitor on a laptop cannot do.
 
+## The bi layer
+
+```bash
+python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer bi   # or: make demo-bi
+```
+
+The fifth layer turns the gold tables into reports that people read. It needs the `dbt` extra and no other, because it
+loads the restaurants from CSV, and without dbt it prints the install command and exits with 1. It is offline. The one
+connection that it opens is to a stub of Slack on 127.0.0.1, and it takes about 5 seconds.
+
+| Step | What the platform does | Where |
+|---|---|---|
+| 1. The gold tables | The orders to the end of July, which is Friday 31 July, load. `ldp dbt build` builds the data mart and `ldp gold build` cuts release `r1`, which is what a report reads | `warehouse/`, `config/` |
+| 2. Two reports | `daily_sales` and `weekly_review` name the tables, the queries and the blocks, and their tiles name the metrics `orders`, `revenue` and `avg_ticket`. `ldp report check` runs every query once | `reports/` |
+| 3. A site | `ldp report build` builds both reports for Monday 27 to Friday 31 July into pages that open with no network, and an index that links them. Each page ends with a data health panel | `site/index.html` |
+| 4. A message to Slack | `ldp report send` sends `daily_sales` for 31 July. A dry run posts nothing, the send posts once, and the second send finds the delivery in the events and skips it. `ldp runs` lists the build, the delivery and the skipped duplicate | `.ldp/events.jsonl` |
+| 5. For BI tools | `ldp gold duckdb` writes one DuckDB file with every gold table | `out/gold.duckdb` |
+
+A report is built for one window, and a tile compares the last period of the window with the period before it.
+`daily_sales` has tiles by day and queries that read the last day of the window. A window of one day, as when it goes out
+every morning, has no day before it, so its tiles show no change. A site is built for one window, so step 3 gives both
+reports the week so far, and each tile of `daily_sales` shows 31 July with its change from 30 July. `weekly_review` has
+tiles by week and shows all of its window, so give it a whole week when you send it, such as
+`--window 2026-07-20/2026-07-27`.
+
+The delivery of a report names the environment variable `LDP_SLACK_WEBHOOK` and never an address. The layer starts
+`webhook_stub.py`, which answers `ok` as Slack does and keeps what it is sent, and points the variable at it while the
+layer runs, so a real address in that variable is not used. To see a message arrive, run the stub in a terminal of its own
+with `python examples/restaurant/webhook_stub.py`, set `LDP_SLACK_WEBHOOK` to the address that it prints, and run
+`ldp report send` from another. With the address of a real Slack webhook in the variable the same command posts to Slack.
+
+```bash
+ldp report build ldp_demo/restaurant/reports/weekly_review.json --window 2026-07-20/2026-07-27 --out weekly_review.html
+ldp report send ldp_demo/restaurant/reports/weekly_review.json --window 2026-07-20/2026-07-27 --dry-run
+ldp runs ldp_demo/restaurant/reports/daily_sales.json
+pip install "local-data-platform[notebook]"
+ldp dashboard --config ldp_demo/restaurant/config --reports ldp_demo/restaurant/reports
+```
+
+The [dashboard guide](../../docs/dashboard.md) describes the live page, and the [BI tool recipes](../../docs/bi_tools.md)
+open the DuckDB file in Superset, Metabase and Evidence.
+
 ## Files
 
 | Path | What it is |
@@ -406,12 +448,15 @@ heartbeat, and what a monitor on a laptop cannot do.
 | `config/` | The seven ingest configs and `metrics.json`. `run.py` copies them into the work folder, and `ldp dbt` writes the published models' configs next to them |
 | `dbt/` | The dbt project: `dbt_project.yml`, `profiles.yml`, `ldp_dbt.json`, the models, `schema.yml` and a singular test |
 | `workflows/` | The daily workflow, `daily_orders.json`, and the two windowed configs it runs, `orders.json` and `order_lines.json`. They read the files of `drops/` |
+| `reports/` | The two report files of the bi layer, `daily_sales.json` and `weekly_review.json`, which `run.py` copies into the work folder |
 | `run.py` | The narrated walkthrough |
+| `webhook_stub.py` | A stub of a Slack webhook on 127.0.0.1 for the bi layer. It can also run on its own |
 | `airflow_dag.py` | A one-task Airflow 3 DAG that loads the daily drops, one data interval at a time. [The Airflow guide](../../docs/airflow.md) runs it |
 | `PRD.md` | The product requirements, and the tables of the example |
 
-The work folder gets `landing/`, `warehouse/`, `config/`, `dbt/`, `workflows/`, `drops/` and `out/`, `.ldp/` when a scheduler
-ticks or a monitor sends an alert, `status.html` when the monitoring layer ends, and a marker file. `run.py` clears those folders on each run, and refuses a folder that it did not create.
+The work folder gets `landing/`, `warehouse/`, `config/`, `dbt/`, `workflows/`, `reports/`, `drops/` and `out/`, `site/` when the
+bi layer builds it, `.ldp/` when a scheduler ticks, a monitor sends an alert or a report is built or sent, `status.html` when the
+monitoring layer ends, and a marker file. `run.py` clears those folders on each run, and refuses a folder that it did not create.
 
 ## Tests
 
@@ -424,3 +469,6 @@ runs it) and checks the numbers above, a batch with a duplicate order, `ldp dbt 
 gate, the release and the metrics against numbers that it works out in plain Python from the generated data.
 `tests/test_restaurant_monitoring.py` runs the monitoring layer offline, without dbt in every job and with dbt in the `dbt`
 job, and checks every alert it sends, and `tests/test_docs_monitoring.py` runs every command of the monitoring guide.
+`tests/test_restaurant_bi.py` runs the bi layer with dbt, and checks the figures of 31 July against numbers that it works
+out from the generated orders, the site, the message to the stub and the send that is skipped. `tests/test_restaurant_reports.py`
+checks the report files, the stub and the Makefile target without dbt.

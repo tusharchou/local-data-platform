@@ -70,6 +70,23 @@ the monitors, so that nothing has to wait:
 
 With ``LDP_SLACK_WEBHOOK`` set, the same alerts also go to that Slack webhook. Without it the layer is fully offline.
 
+The ``bi`` layer turns the gold tables into reports that people read, and sends one of them to Slack:
+
+1. **The gold tables.** The orders of January to July, which end on Friday 31 July, load into the raw namespace, dbt
+   builds the data mart and ``ldp gold build`` cuts a release, which is what a report reads.
+2. **Two reports.** ``reports/daily_sales.json`` and ``reports/weekly_review.json`` name the tables, the queries and
+   the blocks, and their tiles name the metrics of ``config/metrics.json``. ``ldp report check`` runs every query once.
+3. **A site.** ``ldp report build`` builds both reports for the week so far into pages that open with no server and no
+   network, and an index that links them. Each page has a data health panel.
+4. **A message to Slack.** ``ldp report send`` sends ``daily_sales`` for 31 July to a stub of Slack that the layer
+   starts on 127.0.0.1. A dry run sends nothing, the send delivers, and a second send finds the delivery in the events
+   and skips it. ``ldp runs`` lists the build, the delivery and the skipped duplicate.
+5. **For BI tools.** ``ldp gold duckdb`` writes one DuckDB file with every gold table, for Superset, Metabase or
+   Evidence.
+
+The layer is offline. The one connection that it opens is to the stub on 127.0.0.1, and ``LDP_SLACK_WEBHOOK`` points at
+the stub while it runs, so a real address in that variable is not used.
+
 Run it from anywhere::
 
     python examples/restaurant/run.py                              # workdir: examples/restaurant/data
@@ -77,13 +94,15 @@ Run it from anywhere::
     python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer orchestration
     python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer gold
     python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer monitoring
+    python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer bi
 
 The ``warehouse`` and ``gold`` layers need the ``dbt`` and ``excel`` extras:
 ``pip install "local-data-platform[dbt,excel]"``. Without them they say so and exit with 1. The ``orchestration`` layer
 needs neither. It loads the four small tables that it needs itself, and it runs the ``models`` and ``gold`` tasks when
 the ``dbt`` extra is installed and prints a skip line when it is not. The ``monitoring`` layer needs neither either, and
-runs its revenue step when the ``dbt`` extra is installed. ``--layer`` runs one layer and the layers that it needs
-first, which are none so far.
+runs its revenue step when the ``dbt`` extra is installed. The ``bi`` layer needs the ``dbt`` extra and not the Excel
+reader, because it loads the restaurants from CSV, and without dbt it says so and exits with 1. ``--layer`` runs one
+layer and the layers that it needs first, which are none so far.
 """
 
 import argparse
@@ -99,6 +118,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 from typing import Any
@@ -119,20 +139,23 @@ HERE = Path(__file__).resolve().parent
 CONFIG_DIR = HERE / "config"
 DBT_DIR = HERE / "dbt"
 WORKFLOWS_DIR = HERE / "workflows"
+REPORTS_DIR = HERE / "reports"
 DEFAULT_WORKDIR = HERE / "data"
 MARKER = ".restaurant_workdir"
-WORKDIR_FOLDERS = ("landing", "warehouse", "config", "dbt", "workflows", "drops", "out", ".ldp")
+WORKDIR_FOLDERS = ("landing", "warehouse", "config", "dbt", "workflows", "reports", "drops", "out", "site", ".ldp")
+PARAGRAPH_WIDTH = 110
+"""The width of a paragraph of the walkthrough that wraps itself, with its indent."""
 EXTRAS_HINT = 'pip install "local-data-platform[dbt,excel]"'
 DBT_HINT = 'pip install "local-data-platform[dbt]"'
 
-LAYERS = ("warehouse", "orchestration", "gold", "monitoring")
+LAYERS = ("warehouse", "orchestration", "gold", "monitoring", "bi")
 """The layers of the example, in order. Each milestone adds one."""
 
-LAYER_NEEDS = {"warehouse": (), "orchestration": (), "gold": (), "monitoring": ()}
+LAYER_NEEDS = {"warehouse": (), "orchestration": (), "gold": (), "monitoring": (), "bi": ()}
 """The layers that a layer runs first. None needs another: ``orchestration`` loads the four small tables it needs
 itself, so it runs without the dbt and excel extras that ``warehouse`` and ``gold`` need, ``gold`` loads the raw
-tables itself, so that it shows the data mart and not the history of the warehouse, and ``monitoring`` loads the days
-of its own story."""
+tables itself, so that it shows the data mart and not the history of the warehouse, ``monitoring`` loads the days of
+its own story, and ``bi`` loads the orders to the end of July and builds the gold tables that its reports read."""
 
 RAW_LOADS = (("restaurants", "ExcelToIceberg", "overwrite"), ("customers", "CSVToIceberg", "overwrite"),
              ("menu_items", "CSVToIceberg", "overwrite"), ("reviews", "CSVToIceberg", "overwrite"),
@@ -157,14 +180,16 @@ JOIN_SQL = ("SELECT c.month, round(c.churn_rate, 3) AS churn_rate, count(o.order
             "GROUP BY ALL ORDER BY c.month")
 
 
-def _load_generator():
-    spec = importlib.util.spec_from_file_location("restaurant_generate", HERE / "generate.py")
+def _load_sibling(name: str, filename: str):
+    """Load a script that sits next to this one, by its path, so that this one runs from any folder."""
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-generate = _load_generator()
+generate = _load_sibling("restaurant_generate", "generate.py")
+webhook_stub = _load_sibling("restaurant_webhook_stub", "webhook_stub.py")
 
 
 # --------------------------------------------------------------------------- building blocks
@@ -188,6 +213,21 @@ def require_extras() -> None:
     if missing:
         raise EngineNotFound(f"The restaurant example needs the {' and '.join(missing)} "
                              f"extra{'s' if len(missing) > 1 else ''}. Install with: {EXTRAS_HINT}")
+
+
+def require_dbt() -> None:
+    """Fail with the install command when dbt is missing, for the layer that needs no Excel reader.
+
+    Raises:
+        EngineNotFound: Naming the ``dbt`` extra.
+    """
+    from local_data_platform.dbt_layer.project import find_dbt
+
+    try:
+        find_dbt()
+    except EngineNotFound as error:
+        raise EngineNotFound(f"The bi layer of the restaurant example needs the dbt extra. "
+                             f"Install with: {DBT_HINT}") from error
 
 
 def prepare_workdir(workdir: str | Path, *, keep_metrics: bool = True) -> Path:
@@ -226,6 +266,7 @@ def prepare_workdir(workdir: str | Path, *, keep_metrics: bool = True) -> Path:
         (workdir / "config" / "metrics.json").unlink()
     shutil.copytree(DBT_DIR, workdir / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
     shutil.copytree(WORKFLOWS_DIR, workdir / "workflows", ignore=shutil.ignore_patterns(".ldp"))
+    shutil.copytree(REPORTS_DIR, workdir / "reports")
     return workdir
 
 
@@ -245,6 +286,12 @@ class Narrator:
     def say(self, text: str = "") -> None:
         if not self.quiet:
             print(text)
+
+    def paragraph(self, text: str) -> None:
+        """Print ``text`` wrapped to the width of the walkthrough, indented as the other lines are."""
+        for line in textwrap.wrap(text, width=PARAGRAPH_WIDTH, initial_indent="   ", subsequent_indent="   ",
+                                  break_long_words=False, break_on_hyphens=False):
+            self.say(line)
 
     def table(self, rows: Any) -> None:
         if not self.quiet:
@@ -292,7 +339,7 @@ def keep_fd(fd: int):
             kept.text = sink.read().decode(errors="replace")
 
 
-def ldp(out: Narrator, *argv: Any, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
+def ldp(out: Narrator, *argv: Any, ok: tuple[int, ...] = (0,), trim: tuple[int, int] | None = None) -> tuple[int, str]:
     """Run an ``ldp`` command in this process, print it and what it printed, and return ``(status, stdout)``.
 
     What the command writes to standard error is kept. It is shown when the command fails, and when it ends with a
@@ -300,6 +347,8 @@ def ldp(out: Narrator, *argv: Any, ok: tuple[int, ...] = (0,)) -> tuple[int, str
 
     Args:
         ok: The exit statuses that do not end the walkthrough, such as 3 for a data gate that held a window back.
+        trim: How many lines to print at the start and at the end of a long output, with a line that says how many
+            lines are left out in between. All of it when ``None``. The returned text is always whole.
 
     Raises:
         StepFailed: If the status is not in ``ok``. Its message is what the command printed to stderr.
@@ -311,7 +360,10 @@ def ldp(out: Narrator, *argv: Any, ok: tuple[int, ...] = (0,)) -> tuple[int, str
     with keep_fd(2) as child, contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
         status = ldp_main(arguments)
     out.last_error = (stderr.getvalue() + child.text).strip()
-    for line in stdout.getvalue().splitlines():
+    lines = stdout.getvalue().splitlines()
+    if trim is not None and len(lines) > sum(trim) + 1:
+        lines = [*lines[:trim[0]], f"... {len(lines) - sum(trim)} more lines", *lines[len(lines) - trim[1]:]]
+    for line in lines:
         out.say(f"     {line}")
     if status not in ok:
         raise StepFailed(f"ldp {' '.join(arguments[:2])} failed: {(stderr.getvalue() + child.text).strip()}")
@@ -1049,6 +1101,142 @@ def run_monitoring(workdir: Path, dataset: Any, out: Narrator) -> dict[str, Any]
     return summary
 
 
+# --------------------------------------------------------------------------- the bi layer
+
+SEND_WINDOW = "2026-07-31/2026-08-01"
+"""The window of the daily report that goes out: Friday 31 July, the last day of the orders that the layer loads."""
+
+SITE_WINDOW = "2026-07-27/2026-08-01"
+"""The window of the site, Monday 27 July to Friday 31 July, which is the week so far. A site is built for one window,
+so the daily report, which shows the last day of its window, and the weekly review, which shows all of it, share it."""
+
+WEEK_WINDOW = "2026-07-20/2026-07-27"
+"""A whole week, for the weekly review that the walkthrough ends by suggesting."""
+
+BI_TABLES = WAREHOUSE_TABLES[-4:]
+"""The gold tables that the layer builds, as ``(name, config)``."""
+
+
+@contextlib.contextmanager
+def pointed_at(url: str):
+    """Point ``LDP_SLACK_WEBHOOK`` at ``url`` while the block runs, and keep 127.0.0.1 out of any proxy.
+
+    A machine behind a proxy sends a request to 127.0.0.1 to the proxy, which cannot reach it, unless ``NO_PROXY``
+    names the address. The variables are as they were when the block ends.
+    """
+    names = (SLACK_ENV, "NO_PROXY", "no_proxy")
+    saved = {name: os.environ.get(name) for name in names}
+    skipped = ",".join(part for part in (saved["NO_PROXY"] or saved["no_proxy"], webhook_stub.HOST) if part)
+    os.environ.update({SLACK_ENV: url, "NO_PROXY": skipped, "no_proxy": skipped})
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def count_of(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def run_bi(workdir: Path, dataset: Any, out: Narrator) -> dict[str, Any]:
+    """Build the gold tables, check two reports, build a site, send one report to a stub of Slack, and hand over a file.
+
+    Returns:
+        The rows of the raw tables, the ``build`` of dbt, the ``gold_build`` and its release, the ``check`` of the
+        reports, the ``site`` (its index, its window and its pages), the ``send`` (the window, the exit status and the
+        posts that the stub had after each of the dry run, the send and the second send, and the messages that it
+        got), the ``files`` that were written and the ``tables``.
+    """
+    config, landing = workdir / "config", workdir / "landing"
+    reports, site, outputs = workdir / "reports", workdir / "site", workdir / "out"
+    daily = reports / "daily_sales.json"
+    outputs.mkdir(exist_ok=True)
+    summary: dict[str, Any] = {}
+
+    out.section("Load the raw tables")
+    out.paragraph("The exports of the restaurant system are in landing/. The restaurants, the customers, the menu and "
+                  "the reviews are written whole, and the orders and their lines come in two batches, January to June "
+                  "and then July, which ends on Friday 31 July.")
+    loaded = {row["table"]: row for row in load_dimensions(workdir, dataset)}
+    for batch in ("batch1", "batch2"):
+        generate.write_batch(landing, dataset, batch)
+        loaded.update({row["table"]: row for row in load_raw(config, RAW_LOADS[4:])})
+    out.table([{"table": name, "rows": row["rows"], "checks": row["checks"]} for name, row in loaded.items()])
+    summary["raw_rows"] = {name: row["rows"] for name, row in loaded.items()}
+
+    out.section("Build the gold tables and cut a release")
+    out.paragraph("ldp dbt build models the raw tables and publishes the gold tables, and ldp gold build checks them "
+                  "and cuts a release. A report reads each table as the current release holds it, so it agrees with "
+                  "ldp metrics query and with the files that the gold layer hands out.")
+    out.say(f"   $ ldp dbt build {shown(workdir / 'dbt')}")
+    build = dbt_build(workdir)
+    say_build(out, build)
+    status, _ = ldp(out, "gold", "build", config)
+    current = releases.current_release(config)
+    summary["build"] = build
+    summary["gold_build"] = {"exit": status, "release": current.name if current else None,
+                             "tables": [item.table for item in current.tables] if current else []}
+
+    out.section("Check the reports: ldp report check")
+    out.paragraph("A report is a JSON file in reports/. It names the tables that it reads, the queries that it runs "
+                  "and the blocks that it shows, and its tiles name the metrics of config/metrics.json, so a report "
+                  "and ldp metrics query give the same numbers. ldp report check runs every query and every metric "
+                  "block once, writes nothing, and says which release of each table it read. A report that uses the "
+                  "window needs one, and this one is Monday 27 July to Friday 31 July, the week so far.")
+    status, _ = ldp(out, "report", "check", reports, "--window", SITE_WINDOW)
+    summary["check"] = {"exit": status, "window": SITE_WINDOW}
+
+    out.section("Build a site: ldp report build")
+    out.paragraph("One command builds every report of the folder into pages that open with no server and no network, "
+                  "and an index that links them. A site is built for one window. daily_sales shows the last day of its "
+                  "window, with the day before to compare it with, and weekly_review shows all of it, here the week so "
+                  "far. Each page ends with a data health panel, one row for each table that the report read.")
+    status, _ = ldp(out, "report", "build", reports, "--window", SITE_WINDOW, "--out", site)
+    pages = sorted(path.relative_to(site).as_posix() for path in site.rglob("*.html"))
+    summary["site"] = {"exit": status, "index": str(site / "index.html"), "window": SITE_WINDOW, "pages": pages}
+
+    out.section("Send the daily report to Slack: ldp report send")
+    out.paragraph("The delivery of daily_sales names the environment variable LDP_SLACK_WEBHOOK, and never an address, "
+                  "so the file can be committed. This walkthrough starts a stub of Slack on 127.0.0.1 and points the "
+                  "variable at it, so that nothing leaves the machine. (python examples/restaurant/webhook_stub.py "
+                  "runs the same stub in a terminal of its own.) A dry run comes first. It prints what the destination "
+                  "would get, and sends and records nothing.")
+    with webhook_stub.WebhookStub() as stub, pointed_at(stub.url):
+        dry, _ = ldp(out, "report", "send", daily, "--window", SEND_WINDOW, "--dry-run", trim=(1, 1))
+        after_dry = len(stub.posts)
+        out.say(f"   The stub has {count_of(after_dry, 'post')}. Now the send.")
+        first, _ = ldp(out, "report", "send", daily, "--window", SEND_WINDOW)
+        after_first = len(stub.posts)
+        out.say(f"   The stub got {count_of(after_first, 'post')}. This is what it holds:")
+        for post in stub.posts:
+            for line in webhook_stub.describe(post):
+                out.say(f"     {line}")
+        out.paragraph("A delivery has a key, made of the report, the window and the destination, and the events of the "
+                      "report remember it. Sending the same window again finds the key and sends nothing:")
+        second, _ = ldp(out, "report", "send", daily, "--window", SEND_WINDOW)
+        after_second = len(stub.posts)
+        out.paragraph(f"The stub still has {count_of(after_second, 'post')}. ldp runs lists what the events hold, the "
+                      "build of the site, the delivery, and the delivery that was skipped:")
+        ldp(out, "runs", daily)
+        messages = [post.body for post in stub.posts]
+    summary["send"] = {"window": SEND_WINDOW, "exits": {"dry_run": dry, "first": first, "second": second},
+                       "posts": {"dry_run": after_dry, "first": after_first, "second": after_second},
+                       "messages": messages}
+
+    out.section("Hand the tables to BI tools: ldp gold duckdb")
+    out.paragraph("One DuckDB file with every gold table and the metrics. Superset, Metabase and Evidence open it, and "
+                  "docs/bi_tools.md has a recipe for each.")
+    ldp(out, "gold", "duckdb", config, "--out", outputs / "gold.duckdb")
+    summary["files"] = {"gold.duckdb": str(outputs / "gold.duckdb"), "index.html": str(site / "index.html")}
+
+    summary["tables"] = table_rows(config, BI_TABLES)
+    return summary
+
+
 # --------------------------------------------------------------------------- the walkthrough
 
 
@@ -1067,7 +1255,7 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
 
     Raises:
         ValueError: If ``layer`` is not a layer, or the work folder is not this example's or cannot be cleared.
-        EngineNotFound: If the dbt or the excel extra is missing.
+        EngineNotFound: If the dbt or the excel extra is missing, or the dbt extra for the ``bi`` layer.
         BuildFailed: If ``ldp dbt build`` fails.
         StepFailed: If another ``ldp`` command of the walkthrough fails.
     """
@@ -1076,6 +1264,8 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
     layers = [*LAYER_NEEDS[layer], layer]
     if "warehouse" in layers or "gold" in layers:
         require_extras()
+    elif "bi" in layers:
+        require_dbt()
     started = time.perf_counter()
     out = Narrator(quiet)
     workdir = prepare_workdir(workdir, keep_metrics=layer != "orchestration")
@@ -1083,6 +1273,7 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
     out.say({"orchestration": "Restaurant chain -> a workflow that runs every night",
              "gold": "Restaurant chain -> a data mart that people who are not engineers can use",
              "monitoring": "Restaurant chain -> monitors that raise alerts, and one screen of health",
+             "bi": "Restaurant chain -> reports, a site and a daily message to Slack",
              "warehouse": "Restaurant chain -> Iceberg warehouse with dbt"}[layer] + f", in {shown(workdir)}")
     out.say(f"{len(dataset.restaurants)} restaurants, {len(dataset.customers)} customers, "
             f"{len(dataset.orders)} orders in {len(dataset.batches())} batches, January to August 2026 (seed {seed}). "
@@ -1090,7 +1281,7 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
     summary: dict[str, Any] = {"workdir": str(workdir), "layer": layer, "seed": seed}
     for name in layers:
         summary[name] = {"warehouse": run_warehouse, "orchestration": run_orchestration, "gold": run_gold,
-                         "monitoring": run_monitoring}[name](workdir, dataset, out)
+                         "monitoring": run_monitoring, "bi": run_bi}[name](workdir, dataset, out)
     summary["duration_s"] = round(time.perf_counter() - started, 1)
 
     out.section("Summary")
@@ -1112,6 +1303,17 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
                     f"ldp alert test {shown(config / 'orders.json')}",
                     f"ldp maintain {shown(config / 'orders.json')} --system",
                     f"ldp mcp --config {shown(config)}")
+    elif layer == "bi":
+        reports, site = workdir / "reports", workdir / "site"
+        out.table([{"table": name, **info} for name, info in summary["bi"]["tables"].items()])
+        out.say(f"   finished in {summary['duration_s']}s.")
+        out.say(f"   Open {shown(site / 'index.html')} in a browser. It needs no network.")
+        out.say("   Try these next:")
+        commands = (f"ldp report build {shown(reports / 'weekly_review.json')} --window {WEEK_WINDOW} "
+                    f"--out {shown(site / 'weekly_review.html')}",
+                    f"ldp report send {shown(reports / 'weekly_review.json')} --window {WEEK_WINDOW} --dry-run",
+                    f"ldp runs {shown(reports / 'daily_sales.json')}",
+                    f"ldp dashboard --config {shown(config)} --reports {shown(reports)}")
     elif layer == "gold":
         out.table([{"table": name, **info} for name, info in summary["gold"]["tables"].items()])
         out.say(f"   finished in {summary['duration_s']}s. Try these next:")
@@ -1129,13 +1331,15 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
                     f"ldp mcp --config {shown(config)}")
     for command in commands:
         out.say(f"     {command}")
+    if layer == "bi":
+        out.say('   The dashboard needs the notebook extra: pip install "local-data-platform[notebook]"')
     return summary
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="A restaurant chain on a local Iceberg lakehouse: Excel and CSV exports, dbt models, tests, "
-                    "a nightly workflow and a gold data mart.")
+                    "a nightly workflow, a gold data mart, monitors and reports.")
     parser.add_argument("--workdir", default=str(DEFAULT_WORKDIR),
                         help="work folder; cleared on each run if this example created it (default: %(default)s)")
     parser.add_argument("--layer", choices=LAYERS, default="warehouse",

@@ -340,8 +340,8 @@ ldp alert test ldp_demo/restaurant/config/orders.json
 ```bash
 make install
 make demo-bi
-ldp report check ldp_demo/restaurant/reports
-ldp report build ldp_demo/restaurant/reports --window 2026-07-31/2026-08-01 --out ldp_demo/restaurant/site
+ldp report check ldp_demo/restaurant/reports --window 2026-07-27/2026-08-01
+ldp report build ldp_demo/restaurant/reports --window 2026-07-27/2026-08-01 --out ldp_demo/restaurant/site
 ldp report send ldp_demo/restaurant/reports/daily_sales.json --window 2026-07-31/2026-08-01 --dry-run
 ldp runs ldp_demo/restaurant/reports/daily_sales.json
 pip install -e ".[notebook]"
@@ -349,6 +349,7 @@ ldp dashboard --config ldp_demo/restaurant/config --reports ldp_demo/restaurant/
 ```
 
 - `site/index.html` opens with the network off. It shows KPI tiles for orders, revenue and average ticket from the 0.1.4 metrics, a revenue bar chart by restaurant, a revenue line, a top menu items table and a data health panel.
+- A site is built for one window, so it covers the week so far, Monday 27 to Friday 31 July. The daily report shows the last day of it, 31 July, with the change from 30 July, and the weekly review shows all five days. The daily report is sent for 31 July alone.
 - The demo sends the daily report twice to a local webhook stub. The first send delivers and the second prints that it was already delivered and posts nothing.
 - `ldp runs` lists the build, the delivery and the skipped duplicate.
 - The optional dashboard serves on 127.0.0.1 with Tables, SQL, Reports and Health pages.

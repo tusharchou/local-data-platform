@@ -1,0 +1,27 @@
+{
+  "apiVersion": "ldp/v1",
+  "kind": "Report",
+  "identifier": "daily_sales",
+  "who": "restaurant operations",
+  "what": "Orders, revenue and the average ticket of the restaurants on the last day of the window, which is one day when it goes out every morning.",
+  "metadata": {
+    "title": "Daily sales",
+    "tables": {"config": ["../config"], "allow": ["gold.*"]},
+    "freshness": {"max_age_hours": 26, "on_stale": "warn"},
+    "queries": {
+      "by_restaurant": {"sql": "SELECT restaurant_name, sum(revenue) AS revenue FROM gold_daily_sales WHERE day = CAST($window_end AS DATE) - 1 GROUP BY 1 ORDER BY 2 DESC"},
+      "last_14_days": {"sql": "SELECT day, sum(revenue) AS revenue FROM gold_daily_sales WHERE day >= CAST($window_end AS DATE) - 14 AND day < $window_end GROUP BY 1 ORDER BY 1"},
+      "top_items": {"sql": "SELECT item_name, restaurant_name, quantity, revenue FROM gold_menu_item_weekly WHERE week = CAST(date_trunc('week', CAST($window_end AS DATE) - 1) AS DATE) - 7 ORDER BY quantity DESC, item_name LIMIT 5"}
+    },
+    "blocks": [
+      {"type": "kpi", "title": "Orders", "metric": "orders", "grain": "day", "format": "integer"},
+      {"type": "kpi", "title": "Revenue", "metric": "revenue", "grain": "day", "format": "currency:INR"},
+      {"type": "kpi", "title": "Average ticket", "metric": "avg_ticket", "grain": "day", "format": "currency:INR"},
+      {"type": "bar", "title": "Revenue by restaurant", "query": "by_restaurant", "x": "restaurant_name", "y": "revenue", "format": "currency:INR"},
+      {"type": "line", "title": "Revenue of the last 14 days", "query": "last_14_days", "x": "day", "y": "revenue", "format": "currency:INR"},
+      {"type": "table", "title": "Top menu items of last week", "query": "top_items", "formats": {"quantity": "integer", "revenue": "currency:INR"}}
+    ],
+    "delivery": {"slack": {"type": "slack", "webhook_env": "LDP_SLACK_WEBHOOK"}},
+    "observability": {"sinks": [{"type": "jsonl", "path": "../.ldp/events.jsonl"}]}
+  }
+}
