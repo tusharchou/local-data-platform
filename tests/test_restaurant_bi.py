@@ -129,7 +129,8 @@ def test_the_layer_runs_offline_and_tells_its_story_in_order(bi):
         f"ldp report send {weekly} --window 2026-07-20/2026-07-27 --dry-run",
         f"ldp runs {daily}",
         f"ldp dashboard --config {run.shown(bi.config)} --reports {run.shown(bi.reports)}"]
-    assert 'pip install "local-data-platform[notebook]"' in bi.text.splitlines()[-1]
+    assert bi.text.splitlines()[-1] == (
+        '   The dashboard needs the notebook extra: pip install "local-data-platform[notebook]"')
 
 
 def test_the_raw_tables_hold_the_orders_to_the_end_of_july_and_nothing_later(bi):
@@ -159,6 +160,9 @@ def test_both_reports_pass_the_check_for_the_window_of_the_site(bi):
     assert bi.summary["check"] == {"exit": 0, "window": "2026-07-27/2026-08-01"}
     assert "daily_sales (daily_sales.json): ok, 6 queries ran" in bi.text
     assert "weekly_review (weekly_review.json): ok, 9 queries ran" in bi.text
+    checked = bi.text[bi.text.index("== 3."):bi.text.index("== 4.")]
+    window = "window 2026-07-27T00:00:00Z/2026-08-01T00:00:00Z, time zone UTC"
+    assert checked.count(window) == 2, "each report is checked for the window of the site"
     assert len(re.findall(r"release r1, cut \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", bi.text)) >= 5, \
         "every table that a report read says which release it read"
 

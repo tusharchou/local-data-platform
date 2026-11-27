@@ -366,7 +366,7 @@ def test_the_prd_and_the_readme_of_the_example_describe_the_bi_layer():
 
     assert "| `bi` | Delivered." in row and "Slack reports, dashboards |" in row
     assert "#97" in prd
-    assert "## The bi layer" in readme and "--layer bi" in readme and "make demo-bi" in readme
+    assert "\n## The bi layer\n" in readme and "--layer bi" in readme and "make demo-bi" in readme
     assert "[the last one](#the-bi-layer)" in readme
     assert "The reports keep the default time zone, UTC." in readme and '"timezone": "Asia/Kolkata"' in readme
     for path in ("reports/", "webhook_stub.py"):
