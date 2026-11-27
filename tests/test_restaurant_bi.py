@@ -60,12 +60,42 @@ def worked(dataset, first: dt.date, last: dt.date) -> tuple[int, float]:
     return len(found), round(sum(order["total_amount"] for order in found), 2)
 
 
-def built_json(bi, name: str, window: str, folder: Path) -> dict:
+def sold_items(dataset, first: dt.date, last: dt.date) -> list[dict]:
+    """What each menu item sold on the days ``first`` to ``last``, from the order lines, best seller first."""
+    orders = {order["order_id"]: order for order in dataset.orders}
+    items = {item["menu_item_id"]: item for item in dataset.menu_items}
+    places = {row["restaurant_id"]: row["name"] for row in dataset.restaurants}
+    found: dict[str, dict] = {}
+    for line in dataset.order_lines:
+        if first <= orders[line["order_id"]]["order_ts"].date() <= last:
+            item = items[line["menu_item_id"]]
+            entry = found.setdefault(item["menu_item_id"], {
+                "item_name": item["name"], "restaurant_name": places[item["restaurant_id"]],
+                "quantity": 0, "revenue": 0})
+            entry["quantity"] += line["quantity"]
+            entry["revenue"] += line["quantity"] * line["unit_price"]
+    return sorted(found.values(), key=lambda entry: (-entry["quantity"], entry["item_name"]))
+
+
+def rated(dataset) -> dict[str, float]:
+    """The average rating of each restaurant, from every review, by name."""
+    places = {row["restaurant_id"]: row["name"] for row in dataset.restaurants}
+    stars: dict[str, list[int]] = {}
+    for review in dataset.reviews:
+        stars.setdefault(places[review["restaurant_id"]], []).append(review["rating"])
+    return {name: sum(found) / len(found) for name, found in stars.items()}
+
+
+def money(cell: str) -> float:
+    return float(cell.replace("\u20b9", "").replace(",", ""))
+
+
+def built_json(bi, name: str, window: str, folder: Path, source: Path | None = None) -> dict:
     """What ``ldp report build --format json`` says a report shows for a window."""
     path = folder / f"{name}.json"
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        status = main(["report", "build", str(bi.reports / f"{name}.json"), "--window", window, "--format", "json",
-                       "--out", str(path)])
+        status = main(["report", "build", str(source or bi.reports / f"{name}.json"), "--window", window, "--format",
+                       "json", "--out", str(path)])
     assert status == 0
     return json.loads(path.read_text())
 
@@ -93,9 +123,12 @@ def test_the_layer_runs_offline_and_tells_its_story_in_order(bi):
     assert "finished in" in bi.text and "Try these next:" in bi.text
     shown_index = run.shown(bi.site / "index.html")
     assert f"   Open {shown_index} in a browser. It needs no network.\n   Try these next:\n" in bi.text
-    assert [line.split()[1:3] for line in bi.text.splitlines() if line.startswith("     ldp ")][-4:] == [
-        ["report", "build"], ["report", "send"], ["runs", str(run.shown(bi.reports / "daily_sales.json"))],
-        ["dashboard", "--config"]]
+    weekly, daily = run.shown(bi.reports / "weekly_review.json"), run.shown(bi.reports / "daily_sales.json")
+    assert [line.strip() for line in bi.text.splitlines() if line.startswith("     ldp ")][-4:] == [
+        f"ldp report build {weekly} --window 2026-07-20/2026-07-27 --out {run.shown(bi.site / 'weekly_review.html')}",
+        f"ldp report send {weekly} --window 2026-07-20/2026-07-27 --dry-run",
+        f"ldp runs {daily}",
+        f"ldp dashboard --config {run.shown(bi.config)} --reports {run.shown(bi.reports)}"]
     assert 'pip install "local-data-platform[notebook]"' in bi.text.splitlines()[-1]
 
 
@@ -199,6 +232,94 @@ def test_the_weekly_review_shows_the_week_so_far_with_the_same_metrics(bi, tmp_p
     assert paragraph.startswith(f"{leader} took the most revenue in the window, {by_restaurant[leader]:g} rupees.")
 
 
+def test_the_charts_and_the_table_of_the_daily_report_are_worked_out_from_the_generated_orders(bi, tmp_path):
+    kept = [order for order in bi.dataset.orders if order["order_ts"].date() <= FRIDAY]
+    names = {row["restaurant_id"]: row["name"] for row in bi.dataset.restaurants}
+    built = built_json(bi, "daily_sales", run.SEND_WINDOW, tmp_path)
+    bar, line, table = (next(block for block in built["blocks"] if block["type"] == kind)
+                        for kind in ("bar", "line", "table"))
+
+    day = {}
+    for order in kept:
+        if order["order_ts"].date() == FRIDAY:
+            day[names[order["restaurant_id"]]] = day.get(names[order["restaurant_id"]], 0) + order["total_amount"]
+    shown = bar["values"][0]["values"]
+    assert dict(zip(bar["categories"], shown)) == pytest.approx(day) and shown == sorted(shown, reverse=True)
+
+    days = {}
+    for order in kept:
+        if FRIDAY - dt.timedelta(days=13) <= order["order_ts"].date() <= FRIDAY:
+            days[order["order_ts"].date()] = days.get(order["order_ts"].date(), 0) + order["total_amount"]
+    assert line["categories"] == [str(found) for found in sorted(days)]
+    assert line["values"][0]["values"] == pytest.approx([days[found] for found in sorted(days)])
+
+    last_week = sold_items(bi.dataset, MONDAY - dt.timedelta(days=7), MONDAY - dt.timedelta(days=1))[:5]
+    assert table["columns"] == ["item_name", "restaurant_name", "quantity", "revenue"]
+    assert [row[:3] for row in table["cells"]] == [
+        [entry["item_name"], entry["restaurant_name"], str(entry["quantity"])] for entry in last_week]
+    assert [money(row[3]) for row in table["cells"]] == pytest.approx([entry["revenue"] for entry in last_week])
+
+
+def test_the_best_sellers_the_best_rating_and_the_scorecard_of_the_weekly_review_are_worked_out_from_the_data(
+        bi, tmp_path):
+    built = built_json(bi, "weekly_review", run.SITE_WINDOW, tmp_path)
+    best, scorecard = [block for block in built["blocks"] if block["type"] == "table"]
+    stars = rated(bi.dataset)
+
+    sellers = sold_items(bi.dataset, MONDAY, FRIDAY)[:8]
+    assert [row[:3] for row in best["cells"]] == [
+        [entry["item_name"], entry["restaurant_name"], str(entry["quantity"])] for entry in sellers]
+    top = min(stars, key=lambda name: (-round(stars[name], 2), name))
+    paragraph = next(block for block in built["blocks"] if block["type"] == "text")["paragraphs"][0]
+    assert paragraph.endswith(f"{top} has the best rating, {round(stars[top], 2):g} stars.")
+
+    places = {row["restaurant_id"]: row for row in bi.dataset.restaurants}
+    recent = {}
+    for order in bi.dataset.orders:
+        if FRIDAY - dt.timedelta(days=29) <= order["order_ts"].date() <= FRIDAY:
+            count, total = recent.get(order["restaurant_id"], (0, 0))
+            recent[order["restaurant_id"]] = (count + 1, total + order["total_amount"])
+    rows = sorted(((places[rid]["name"], places[rid]["location"], *recent.get(rid, (0, 0))) for rid in places),
+                  key=lambda row: (-row[3], row[0]))
+    assert [row[:2] for row in scorecard["cells"]] == [[name, city] for name, city, _, _ in rows]
+    assert [int(row[2]) for row in scorecard["cells"]] == [count for _, _, count, _ in rows]
+    assert [money(row[3]) for row in scorecard["cells"]] == pytest.approx([total for _, _, _, total in rows])
+    assert [float(row[4]) for row in scorecard["cells"]] == pytest.approx([stars[name] for name, *_ in rows], abs=0.006)
+    rank = [1 + sum(other[3] > row[3] for other in rows if other[1] == row[1]) for row in rows]
+    assert [int(row[5]) for row in scorecard["cells"]] == rank
+
+
+def test_with_another_time_zone_a_window_of_dates_loses_the_first_day_of_a_query_but_not_of_a_tile(bi, tmp_path):
+    """What the README of the example says about the time zone of the reports."""
+    names = {row["restaurant_id"]: row["name"] for row in bi.dataset.restaurants}
+
+    def leader(first: dt.date) -> str:
+        totals: dict[str, float] = {}
+        for order in bi.dataset.orders:
+            if first <= order["order_ts"].date() <= FRIDAY:
+                name = names[order["restaurant_id"]]
+                totals[name] = totals.get(name, 0) + order["total_amount"]
+        best = min(totals, key=lambda name: (-totals[name], name))
+        return f"{best} took the most revenue in the window, {totals[best]:g} rupees."
+
+    zone = bi.workdir / "zone"
+    zone.mkdir()
+    spec = json.loads((bi.reports / "weekly_review.json").read_text())
+    spec["metadata"]["timezone"] = "Asia/Kolkata"
+    for key in ("delivery", "observability"):
+        del spec["metadata"][key]
+    (zone / "weekly_review.json").write_text(json.dumps(spec))
+    (tmp_path / "kolkata").mkdir()
+    utc = built_json(bi, "weekly_review", run.SITE_WINDOW, tmp_path)
+    kolkata = built_json(bi, "weekly_review", run.SITE_WINDOW, tmp_path / "kolkata", zone / "weekly_review.json")
+
+    sentences = [next(block for block in built["blocks"] if block["type"] == "text")["paragraphs"][0]
+                 for built in (utc, kolkata)]
+    assert sentences[0].startswith(leader(MONDAY)) and sentences[1].startswith(leader(MONDAY + dt.timedelta(days=1)))
+    assert sentences[0] != sentences[1]
+    assert [block["value"] for block in tiles(utc).values()] == [block["value"] for block in tiles(kolkata).values()]
+
+
 def test_the_tiles_agree_with_the_metric_layer_which_reads_the_same_release(bi, tmp_path):
     asked = metrics.query(bi.config, "orders,revenue,avg_ticket", grain="day", start="2026-07-31",
                           end="2026-08-01").to_pylist()
@@ -219,6 +340,9 @@ def test_the_dry_run_posts_nothing_the_send_posts_once_and_the_second_send_is_sk
     assert send["exits"] == {"dry_run": 0, "first": 0, "second": 0}
     assert send["posts"] == {"dry_run": 0, "first": 1, "second": 1}
     assert "slack (slack): would send" in bi.text and "to LDP_SLACK_WEBHOOK, which is set" in bi.text
+    assert "The stub has 0 posts. Now the send." in bi.text and "The stub got 1 post. This is what it holds:" in bi.text
+    assert re.search(r"\.\.\. \d+ more lines", bi.text) and '"blocks": [' not in bi.text, "the dry run is trimmed"
+    assert "The stub still has 1 post." in " ".join(bi.text.split()) and "(3 rows)" in bi.text
     assert "slack (slack): delivered" in bi.text
     assert re.search(r"slack \(slack\): already delivered at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC, so nothing was sent",
                      bi.text)
@@ -275,6 +399,15 @@ def test_the_rows_of_the_gold_tables_are_the_ones_worked_out_from_the_generated_
 
     assert {name: info["rows"] for name, info in bi.summary["tables"].items()}["gold.gold_daily_sales"] == len(days)
     assert all(info["snapshots"] == 1 for info in bi.summary["tables"].values())
+
+
+def test_running_the_layer_again_in_the_same_folder_delivers_again_because_the_events_are_cleared(tmp_path):
+    work = tmp_path / "work"
+
+    first = run.run_restaurant(work, layer="bi", quiet=True)["bi"]["send"]["posts"]
+    second = run.run_restaurant(work, layer="bi", quiet=True)["bi"]["send"]["posts"]
+
+    assert first == second == {"dry_run": 0, "first": 1, "second": 1}
 
 
 # --------------------------------------------------------------------------- offline, as a program

@@ -158,6 +158,8 @@ def test_describe_says_what_a_post_holds():
     assert stub.describe(stub.Post("/x", [1, 2])) == ["[1, 2]"]
     long = stub.describe(stub.Post("/x", "w" * 500))[0]
     assert len(long) == stub.WIDTH and long.endswith("...")
+    exact = "x" * stub.WIDTH
+    assert stub.describe(stub.Post("/x", exact)) == [exact], "a line that fits is shown whole"
 
 
 def _default_sigint():
@@ -187,6 +189,10 @@ def test_the_program_prints_its_address_and_each_post_and_stops_with_ctrl_c():
     assert process.returncode == 0 and rest.strip() == "stopped" and errors == ""
 
 
+def test_the_default_port_is_the_one_that_the_docstring_gives():
+    assert stub.DEFAULT_PORT == 8787 and f"127.0.0.1:{stub.DEFAULT_PORT}/" in stub.__doc__
+
+
 def test_the_program_says_when_its_port_is_taken(capsys):
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
@@ -195,6 +201,59 @@ def test_the_program_says_when_its_port_is_taken(capsys):
 
     out = capsys.readouterr().out
     assert status == 1 and out.startswith("error: cannot listen on 127.0.0.1:")
+
+
+# --------------------------------------------------------------------------- what the walkthrough prints
+
+
+def test_a_paragraph_wraps_at_the_width_with_the_indent_and_keeps_a_long_word_or_path_whole(capsys):
+    long_word = "p" * (run.PARAGRAPH_WIDTH + 30)
+    hyphenated = "-".join(["segment"] * 20)
+    text = " ".join(["alpha"] * 40 + [long_word] + ["beta"] * 40 + [hyphenated, "omega"])
+
+    run.Narrator().paragraph(text)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert all(line.startswith("   ") and not line.startswith("    ") for line in lines)
+    assert all(len(line) <= run.PARAGRAPH_WIDTH for line in lines if long_word not in line and hyphenated not in line)
+    assert len(lines) > 3 and " ".join(" ".join(lines).split()) == text
+    assert [line.strip() for line in lines if long_word in line] == [long_word]
+    assert hyphenated in [part for line in lines for part in line.split()]
+
+
+def test_a_quiet_narrator_prints_no_paragraph(capsys):
+    run.Narrator(quiet=True).paragraph("nothing at all")
+
+    assert capsys.readouterr().out == ""
+
+
+def test_ldp_trims_a_long_output_to_its_first_and_last_lines_and_returns_all_of_it(capsys):
+    _, whole = run.ldp(run.Narrator(), "schema", "--kind", "Report")
+    printed_whole = capsys.readouterr().out.splitlines()
+    lines = whole.splitlines()
+    count = len(lines)
+
+    status, text = run.ldp(run.Narrator(), "schema", "--kind", "Report", trim=(2, 1))
+    trimmed = capsys.readouterr().out.splitlines()
+
+    assert status == 0 and text == whole and count > 20
+    assert printed_whole[1:] == [f"     {line}" for line in lines]
+    assert trimmed == [printed_whole[0], f"     {lines[0]}", f"     {lines[1]}", f"     ... {count - 3} more lines",
+                       f"     {lines[-1]}"]
+
+
+def test_ldp_trims_only_when_that_leaves_out_at_least_two_lines(capsys):
+    _, whole = run.ldp(run.Narrator(), "schema", "--kind", "Report")
+    count = len(whole.splitlines())
+    printed_whole = capsys.readouterr().out.splitlines()
+
+    run.ldp(run.Narrator(), "schema", "--kind", "Report", trim=(count - 2, 1))
+    one_left_out = capsys.readouterr().out.splitlines()
+    run.ldp(run.Narrator(), "schema", "--kind", "Report", trim=(count - 3, 1))
+    two_left_out = capsys.readouterr().out.splitlines()
+
+    assert one_left_out == printed_whole, "one line would be replaced by a line that says one line is left out"
+    assert two_left_out[-2] == "     ... 2 more lines" and len(two_left_out) == len(printed_whole) - 1
 
 
 # --------------------------------------------------------------------------- the environment of the send
@@ -309,5 +368,6 @@ def test_the_prd_and_the_readme_of_the_example_describe_the_bi_layer():
     assert "#97" in prd
     assert "## The bi layer" in readme and "--layer bi" in readme and "make demo-bi" in readme
     assert "[the last one](#the-bi-layer)" in readme
+    assert "The reports keep the default time zone, UTC." in readme and '"timezone": "Asia/Kolkata"' in readme
     for path in ("reports/", "webhook_stub.py"):
         assert f"| `{path}` |" in readme

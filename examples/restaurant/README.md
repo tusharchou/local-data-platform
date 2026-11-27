@@ -423,6 +423,12 @@ reports the week so far, and each tile of `daily_sales` shows 31 July with its c
 tiles by week and shows all of its window, so give it a whole week when you send it, such as
 `--window 2026-07-20/2026-07-27`.
 
+The reports keep the default time zone, UTC. A window of dates, such as `2026-07-27/2026-08-01`, is read as UTC, and the
+queries compare it with the `day` column, which has no time zone. With `"timezone": "Asia/Kolkata"` that window starts at
+05:30 there, and a query that reads from `$window_start`, such as the sentence of `weekly_review`, loses the first day,
+while the tiles do not. For restaurants in another zone, set `timezone` and write the window with an offset, as
+[Define a report](../../README.md#define-a-report) says, such as `2026-07-27T00:00:00+05:30/2026-08-01T00:00:00+05:30`.
+
 The delivery of a report names the environment variable `LDP_SLACK_WEBHOOK` and never an address. The layer starts
 `webhook_stub.py`, which answers `ok` as Slack does and keeps what it is sent, and points the variable at it while the
 layer runs, so a real address in that variable is not used. To see a message arrive, run the stub in a terminal of its own
