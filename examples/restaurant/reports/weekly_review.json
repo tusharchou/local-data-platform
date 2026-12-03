@@ -1,0 +1,30 @@
+{
+  "apiVersion": "ldp/v1",
+  "kind": "Report",
+  "identifier": "weekly_review",
+  "who": "restaurant operations",
+  "what": "How the restaurants sold and how their guests rated them in the window, which is one week when it goes out on Monday.",
+  "metadata": {
+    "title": "Weekly review",
+    "tables": {"config": ["../config"], "allow": ["gold.*"]},
+    "freshness": {"max_age_hours": 26, "on_stale": "warn"},
+    "queries": {
+      "leader": {"sql": "SELECT restaurant_name, sum(revenue) AS revenue FROM gold_daily_sales WHERE day >= $window_start AND day < $window_end GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1"},
+      "best_rated": {"sql": "SELECT restaurant_name, avg_rating FROM gold_restaurant_scorecard WHERE avg_rating IS NOT NULL ORDER BY avg_rating DESC, restaurant_name LIMIT 1"},
+      "best_sellers": {"sql": "SELECT item_name, restaurant_name, quantity, revenue FROM gold_menu_item_weekly WHERE week = CAST(date_trunc('week', $window_start) AS DATE) ORDER BY quantity DESC, item_name LIMIT 8"},
+      "scorecard": {"sql": "SELECT restaurant_name, city, orders_30d, revenue_30d, avg_rating, city_rank FROM gold_restaurant_scorecard ORDER BY revenue_30d DESC, restaurant_name"}
+    },
+    "blocks": [
+      {"type": "text", "title": "In a line", "text": "{leader.restaurant_name} took the most revenue in the window, {leader.revenue} rupees. {best_rated.restaurant_name} has the best rating, {best_rated.avg_rating} stars."},
+      {"type": "kpi", "title": "Orders", "metric": "orders", "grain": "week", "format": "integer"},
+      {"type": "kpi", "title": "Revenue", "metric": "revenue", "grain": "week", "format": "currency:INR"},
+      {"type": "kpi", "title": "Average ticket", "metric": "avg_ticket", "grain": "week", "format": "currency:INR"},
+      {"type": "bar", "title": "Revenue by restaurant", "metric": "revenue", "by": "restaurant", "format": "currency:INR"},
+      {"type": "line", "title": "Revenue by day", "metric": "revenue", "grain": "day", "format": "currency:INR"},
+      {"type": "table", "title": "Best sellers of the week", "query": "best_sellers", "formats": {"quantity": "integer", "revenue": "currency:INR"}},
+      {"type": "table", "title": "Restaurant scorecard, 30 days to the newest order", "query": "scorecard", "formats": {"orders_30d": "integer", "revenue_30d": "currency:INR", "avg_rating": "number:2", "city_rank": "integer"}}
+    ],
+    "delivery": {"slack": {"type": "slack", "webhook_env": "LDP_SLACK_WEBHOOK"}},
+    "observability": {"sinks": [{"type": "jsonl", "path": "../.ldp/events.jsonl"}]}
+  }
+}

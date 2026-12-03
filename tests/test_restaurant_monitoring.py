@@ -341,7 +341,7 @@ def test_dbt_builds_the_whole_project_unless_a_selection_is_given_and_a_failure_
 
 
 def test_the_layer_is_a_choice_of_the_command_line_and_needs_no_other_layer_first():
-    assert run.LAYERS[-1] == "monitoring" and run.LAYER_NEEDS["monitoring"] == ()
+    assert run.LAYERS[3] == "monitoring" and run.LAYER_NEEDS["monitoring"] == ()
     with pytest.raises(ValueError, match="unknown layer 'alerts'"):
         run.run_restaurant("unused", layer="alerts")
 
