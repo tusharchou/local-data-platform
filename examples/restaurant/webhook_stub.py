@@ -157,13 +157,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: cannot listen on {HOST}:{args.port}: {error}")
         return 1
     with stub:
-        print(f"listening on {stub.url}")
-        print(f"export LDP_SLACK_WEBHOOK={stub.url}")
+        # Flushed, so that a file that the output goes to has the address at once, and not when a block fills.
+        print(f"listening on {stub.url}", flush=True)
+        print(f"export LDP_SLACK_WEBHOOK={stub.url}", flush=True)
         try:
             while True:
                 time.sleep(3600)
         except KeyboardInterrupt:
-            print("stopped")
+            print("stopped", flush=True)
     return 0
 
 

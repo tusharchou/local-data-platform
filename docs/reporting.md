@@ -257,7 +257,7 @@ cat > try/top_items.json <<'EOF'
   }
 }
 EOF
-ldp report build try/top_items.json --window 2026-07-27/2026-08-01 --param top_n=3 --format md --out - 2>/dev/null | sed -n '7,11p'
+ldp report build try/top_items.json --window 2026-07-27/2026-08-01 --param top_n=3 --format md --out - 2>/dev/null | sed -n '7,/^## Data health/p'
 ```
 
 <!-- docs-runner: output -->
@@ -267,6 +267,7 @@ ldp report build try/top_items.json --window 2026-07-27/2026-08-01 --param top_n
 | Luchi | 8 |
 | Pani puri | 8 |
 | Veg biryani | 8 |
+## Data health
 ```
 
 DuckDB binds the value, so a parameter cannot change the shape of the query. A query that uses `?`, `$1` or a name that the report did not declare is a problem that `ldp report check` lists.
@@ -604,7 +605,7 @@ An address has to be `https://`, and plain `http://` is taken for 127.0.0.1 and 
 You do not need a Slack workspace for this chapter. The example has a small program that does what a Slack webhook does, on 127.0.0.1. It answers every post with `ok`, keeps what it was sent, and says what each post holds. Start it, and let it choose a free port.
 
 ```bash
-python -u ../../examples/restaurant/webhook_stub.py --port 0 > stub.log 2>&1 &
+python ../../examples/restaurant/webhook_stub.py --port 0 > stub.log 2>&1 &
 echo $! > stub.pid
 for _ in $(seq 100); do grep -q '^export' stub.log && break; sleep 0.1; done
 cat stub.log

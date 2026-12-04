@@ -281,7 +281,7 @@ def test_the_page_is_in_the_nav_the_readme_the_index_the_quickstart_and_the_exam
     assert design[-1].split(":")[-1].strip() == "design/v0_1_6.md"
     assert "docs/reporting.md" in (REPO_ROOT / "README.md").read_text()
     assert "(reporting.md)" in (DOCS / "index.md").read_text()
-    assert "make demo-bi" in (DOCS / "quickstart.md").read_text()
+    assert "`make demo-bi`" in (DOCS / "quickstart.md").read_text()
     assert "docs/reporting.md" in (EXAMPLE / "README.md").read_text().replace("../../docs/", "docs/")
 
 

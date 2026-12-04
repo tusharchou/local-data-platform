@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -187,6 +188,29 @@ def test_the_program_prints_its_address_and_each_post_and_stops_with_ctrl_c():
 
     assert shown == [f"post to {stub.PATH}", "  a Slack message of 1 blocks", "  header: Hello"]
     assert process.returncode == 0 and rest.strip() == "stopped" and errors == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the test stops the program with SIGTERM")
+def test_the_program_puts_its_address_in_a_file_that_its_output_goes_to_without_python_dash_u(tmp_path):
+    # The reporting guide starts the stub in the background with its output in a file, and Python holds a block of text
+    # back from a file until the program flushes it. The two lines have to be flushed by the program, so that the
+    # address is in the file at once, and not by python -u, which the runner of the docs happens to give every block.
+    log = tmp_path / "stub.log"
+    environment = {name: value for name, value in os.environ.items() if name != "PYTHONUNBUFFERED"}
+    with open(log, "w") as out:
+        process = subprocess.Popen([sys.executable, str(EXAMPLE / "webhook_stub.py"), "--port", "0"], stdout=out,
+                                   stderr=subprocess.STDOUT, env=environment, preexec_fn=_default_sigint)
+    try:
+        deadline = time.monotonic() + 30
+        while len(log.read_text().splitlines()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        lines = log.read_text().splitlines()
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
+
+    found = re.fullmatch(r"listening on (http://127\.0\.0\.1:\d+/services/\S+)", lines[0]) if lines else None
+    assert found and lines[1:] == [f"export LDP_SLACK_WEBHOOK={found.group(1)}"]
 
 
 def test_the_default_port_is_the_one_that_the_docstring_gives():
