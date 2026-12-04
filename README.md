@@ -80,9 +80,10 @@ More demos, each one a `make` target (see [Development](#development)):
 | `make demo-orchestration` | The restaurant's nightly drops run as a workflow: a backfill that stops at a bad row and resumes after the fix, a third run that skips every day, and a scheduler tick (runs its dbt models task and its gold task, which cuts a release for each night, when the `dbt` extra is installed) |
 | `make demo-gold` | The restaurant data mart: a faulty batch that the gate stops with each failed check named, dbt models whose gold tables have an owner, a meaning and a gate, a release of the gold tables, a metric, an Excel file, a DuckDB file and a catalog page (needs the `dbt` and `excel` extras) |
 | `make demo-monitor` | The restaurant's orders watched through five nights: a late table, a short batch, a new column and a revenue drop raise alerts, a fresh night resolves them, and `ldp status` shows every pipeline on one screen (the revenue step runs when the `dbt` extra is installed) |
+| `make demo-bi` | The restaurant's gold tables turned into two reports. They are checked and built into a site that opens with no network, the daily one is sent to a stub of Slack on 127.0.0.1 and sent again, which is skipped, and a DuckDB file is written for BI tools (needs the `dbt` extra) |
 | `make demo-spark` | The Scala Spark job reading the demo table and writing an aggregate that pyiceberg reads back (needs scala-cli) |
 | `make demo-rest` | The demo config against an Iceberg REST catalog started locally on scala-cli's JVM: `ldp catalog test`, two runs, the snapshots and a query (needs scala-cli) |
-| `make demo-all` | All of them; `demo-warehouse` and `demo-gold` are skipped when dbt or the Excel reader isn't installed and the two JVM demos when scala-cli isn't |
+| `make demo-all` | All of them; `demo-warehouse` and `demo-gold` are skipped when dbt or the Excel reader isn't installed, `demo-bi` when dbt isn't, and the two JVM demos when scala-cli isn't |
 
 ### Extras
 
@@ -1499,6 +1500,18 @@ make demo-monitor     # a late table, a short batch, a new column and a revenue 
 - `make demo-monitor` runs `examples/restaurant/run.py --layer monitoring`. It loads the orders of one night and runs `ldp monitor --now` 50 hours later, which reports a freshness error with exit status 2 and writes one alert to `.ldp/alerts.jsonl`. A short batch raises a volume error, a batch with a new column raises a schema warning, and a day with a tenth of the revenue raises an error on the `revenue` metric. A fresh night resolves them, a second look sends nothing, and `ldp status` shows the result. With `LDP_SLACK_WEBHOOK` set the same alerts reach Slack, and without it the demo is fully offline. It needs no extra, runs the revenue step when the `dbt` extra is installed, and prints a skip line when it is not. It takes about 15 seconds with dbt and about a second without it.
 - The commands are in the [platform commands](#platform-commands) table, and the [alerts page](docs/alerts.md) describes the channels and the events.
 
+## Reports and dashboards
+
+A gold table is read by people who do not write SQL. A report is a JSON file that names the tables it reads, the queries it runs and the blocks it shows, and its tiles can name the metrics of the gold layer, so a report and `ldp metrics query` give the same number. `ldp report build` writes a report as one HTML page that opens with no server, a folder of reports becomes a site, every report shows a data health panel, and `ldp report send` delivers a report to Slack, a webhook or a file once for each window, so a message does not go out twice.
+
+```bash
+make demo-bi     # two reports on the gold tables, a site, and a daily message sent twice to a stub of Slack and skipped the second time
+```
+
+- The [reporting guide](docs/reporting.md) walks through it on the restaurant example, command by command, from a report that is one table to tiles that name a metric, windows and time zones, a freshness rule, a site, a message that is sent once, and a workflow that sends it every morning.
+- `make demo-bi` runs `examples/restaurant/run.py --layer bi`. It loads the orders to the end of July, builds the gold tables with dbt, checks two reports and builds them into a site, sends the daily report to a stub of Slack on 127.0.0.1, sends it again to show that it is skipped, and writes a DuckDB file for BI tools. It needs the `dbt` extra and opens one connection, to the stub.
+- The commands are described above, under [Define a report](#define-a-report), [Send a report on a schedule](#send-a-report-on-a-schedule), [A local dashboard](#a-local-dashboard) and [Open the gold tables in a spreadsheet or a BI tool](#open-the-gold-tables-in-a-spreadsheet-or-a-bi-tool). The [contract](docs/design/v0_1_6.md) says what each part does in the code.
+
 ## MCP server for agents
 
 `local_data_platform.mcp_server` serves your tables to an AI agent over the Model Context Protocol,
@@ -1680,10 +1693,11 @@ make install      # create .venv and install the package with the dev and docs e
 make lint         # flake8
 make test         # pytest, offline: the Spark and REST integration tests skip
 make demo         # run the demo into ./ldp_demo
-make demo-all     # every demo; demo-warehouse and demo-gold need the dbt and excel extras, demo-spark and demo-rest need scala-cli
+make demo-all     # every demo; demo-warehouse and demo-gold need the dbt and excel extras, demo-bi needs dbt, demo-spark and demo-rest need scala-cli
 make demo-orchestration   # the restaurant's nightly workflow, a backfill and a scheduler tick
 make demo-gold    # the restaurant data mart: a blocked batch, gold tables, a release, a metric and files for people
 make demo-monitor # the restaurant's orders watched through a late table, a short batch, a new column and a revenue drop
+make demo-bi      # two reports on the gold tables, a site, and a daily message sent twice to a stub of Slack
 make spark-test   # opt-in Spark integration tests (LDP_RUN_SPARK=1, scala-cli)
 make rest-test    # opt-in REST catalog integration tests (LDP_RUN_REST=1, scala-cli)
 make dbt-test     # the tests that need the dbt extra (pip install -e ".[dev,dbt]" first)
@@ -1729,8 +1743,8 @@ in each release, and the [contributing guide](docs/contributing.md) to get invol
   with no rows, leaves the models before it published. A model published with an upsert that gains or loses
   a column needs one `ldp run CONFIG --mode overwrite`.
 - **The restaurant example is in the repo, not in the package.** `pip install` does not include
-  `examples/`, so the warehousing, orchestration and monitoring guides and `make demo-warehouse`, `make demo-orchestration`,
-  `make demo-gold` and `make demo-monitor` need a clone.
+  `examples/`, so the warehousing, orchestration, monitoring and reporting guides and `make demo-warehouse`, `make demo-orchestration`,
+  `make demo-gold`, `make demo-monitor` and `make demo-bi` need a clone.
 - **Tasks run one at a time.** A workflow runs its tasks in order and a backfill its windows in order, which also
   respects DuckDB's single writer. There are no parallel tasks.
 - **The scheduler is a tick, not a daemon.** `ldp schedule tick` has to be called by cron or launchd, and there is no

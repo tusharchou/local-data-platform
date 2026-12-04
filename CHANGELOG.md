@@ -6,7 +6,94 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-Work towards 0.1.6 Business Intelligence Reporting Dashboarding, see `docs/roadmap.md`.
+Work towards 0.1.6 Business Intelligence Reporting Dashboarding, see `docs/roadmap.md`. A report is a JSON file that names
+the tables it reads, the queries it runs and the blocks it shows, and its tiles can name the metrics of the gold layer.
+`ldp report build` writes it as one HTML page that opens with no server, or a folder of reports as a site, every report
+shows a data health panel from `ldp status`, and `ldp report send` delivers it to Slack, a webhook or a file once for each
+window. A workflow can send a report every morning, a CSV source can be an https address so that a Google Sheet stays in
+sync, `ldp dashboard` serves a local page in the browser, and a page of recipes opens the gold DuckDB file in Superset,
+Metabase and Evidence. The guide is `docs/reporting.md`, and `make demo-bi` runs the example.
+
+### Added
+
+- Reports (#169). A file of the new kind `Report` names in `metadata` the `tables` that it reads, the `queries` that it
+  runs and the `blocks` that it shows, which are `kpi`, `bar`, `line`, `table` and `text`. A `kpi`, a `bar` or a `line`
+  shows a query or names a metric of `metrics.json`. `ldp report check` checks a report or a folder of reports and runs
+  every query and every metric block on the tables of the current gold release, on the release that `--release` names, or
+  on the tables as they are with `--live`. The queries run in the sandbox of `ldp mcp`, so each one goes through the
+  statement guard, with a row cap of 10,000 rows and a timeout of 30 seconds unless the report says otherwise. A query
+  can use `$window_start` and `$window_end`, which are the window in the time zone of the report, and the parameters that
+  the report declares, and DuckDB binds every value. `ldp schema --kind Report` prints the JSON Schema, and
+  `DuckDBSandbox` takes a time zone and named parameters and can read a table as of a snapshot.
+- One page for a report (#170). `ldp report build REPORT --window W --out PATH` writes a report as one HTML page, as
+  Markdown with `--format md` or as JSON with `--format json`. The page opens with no server and loads nothing, its charts
+  are inline SVG with a table of their values under each, and its policy allows no script. A number reads the same in a
+  tile, a chart and a table, through the formats `integer`, `number`, `number:N`, `percent:N` and `currency:CODE`. Two
+  builds over the same snapshots are the same text except for the line with the time of the build. A build is a run for
+  the sinks of `metadata.observability`, with the event `report.rendered`, and `ldp runs REPORT` lists it.
+- Data health and freshness (#171). Every report shows a data health panel with one row for each table that it read,
+  from `ldp status`. A row has the last run of the pipeline that writes the table, the checks that passed out of the
+  checks that ran with the names of the ones that failed, and what the freshness monitor of its SLA says.
+  `metadata.freshness` is a gate. With `on_stale` set to `warn` a banner names the stale tables, and with `block` nothing
+  is written, the event `report.held` is recorded and `ldp report build` exits with 3, the status of a data gate, so that
+  a scheduler does not retry it. `ldp status --json` has `failing_checks` for each run.
+- A site (#172). `ldp report build FOLDER --window W --out SITE` builds every report file of a folder. A report is a page
+  at `SITE/<identifier>/<window start>.html` and the same bytes as `latest.html`, and `index.html` has a card for each
+  report with a badge, which is `fresh`, `stale`, `not checked`, `held` or `failed`. Every link is relative, so a copy of
+  the folder works from `file://`, a shared drive, a bucket and any static host, and `SITE` can be a path, `file://`,
+  `s3://` or `gs://`. A report that does not build is a card that says why and the others still build, and the exit
+  status is 1, or 3 when the only problem is a held report. A build deletes nothing.
+- Delivery (#173). `ldp report send REPORT --window W` runs a report and sends it to each destination of
+  `metadata.delivery`. A `slack` destination gets one Block Kit message, a `webhook` gets the JSON of the build, and a
+  `file` gets the page, written to a path, `s3://` or `gs://`. A report is delivered once for each window and
+  destination. The `report.delivered` events in the sinks of the report say what was sent, a second send is a
+  `report.skipped_duplicate` event, and `--force` sends again. `--dry-run` prints each payload and sends nothing. The
+  address of a destination is only in its environment variable and in no log, event, error or dry run. A post that gets
+  HTTP 429 or a 5xx answer is sent again, up to 3 times by default.
+- A Google Sheet that stays in sync (#174). The `path` of a `CSV` source can be an `https://` address, so a Google Sheet
+  that is shared by link loads into an Iceberg table, and a config with `write_mode` `upsert` and `"schedule": "@daily"`
+  keeps it in sync under `ldp schedule tick`. The download sends no credentials, follows at most 5 redirects that all go
+  to https, stops at `max_bytes` (50 MiB by default) and at `timeout` (30 seconds by default), and refuses a web page,
+  which is what a sheet that is not shared answers. A config whose address has a user name, a password or a secret in its
+  query is refused. The recipe is in `docs/recipes.md`.
+- Reports on a schedule (#175). A workflow task of the new kind `report` builds a report for the window of the run, and
+  sends it when `send` is true, so a report goes out on `ldp schedule tick` or after the `gold` task. `metadata.after`
+  names the pipelines that a send waits for. A send that finds one of them with no published run for the window is held
+  with `report.held` and exit status 3, and the next tick sends it once the data is there. A window that was sent is not
+  sent again by `ldp workflow run` or `ldp backfill`, and `ldp workflow plan` reads the report and checks its delivery.
+- BI tools (#176). `ldp gold duckdb --views` writes a view of each gold table in place of a copy, for tables that are too
+  large to copy. It needs the iceberg extension of DuckDB and never downloads it. `docs/bi_tools.md` has a recipe for
+  Superset, one for Metabase and one for Evidence, and each says the date and the versions of the last time that it was
+  run by hand.
+- The dashboard (#178). `ldp dashboard --config PATH` serves a local page on 127.0.0.1 with four pages, Tables, SQL,
+  Reports and Health. It is a marimo notebook that ships in the package, and it needs the new `notebook` extra, which
+  installs marimo, Altair and DuckDB. Every query that a person writes goes through the sandbox of `ldp mcp`, and its
+  audit records are named `dashboard.query`, `dashboard.list_tables` and so on, because `LakeTools` takes a
+  `tool_prefix`. The guide is `docs/dashboard.md`.
+- The restaurant reports and `make demo-bi` (#179). `examples/restaurant/run.py --layer bi` builds the gold tables,
+  checks two reports, builds them into a site, sends `daily_sales` once to a stub of Slack, skips the second send, and
+  writes `gold.duckdb`. `examples/restaurant/webhook_stub.py` is the stub, a server of the standard library on 127.0.0.1
+  that answers `ok` as Slack does. `make demo-bi` runs the layer offline in a few seconds, it needs the `dbt` extra, and
+  `make demo-all` includes it.
+- The reporting guide, the contract and a recipe. `docs/reporting.md` is a Learn chapter on the restaurant example, in
+  nine parts, and every command in it runs in the test suite. `docs/design/v0_1_6.md` is the contract of the milestone,
+  with a table of what is implemented. `docs/recipes.md` has a recipe that builds a report from Python.
+
+### Changed
+
+- The alerts of `ldp monitor` are sent again after HTTP 429 or a 5xx answer, up to 3 times by default, because the
+  reports and the alerts use the same sender, `local_data_platform.notify` (#173).
+- `Report` is no longer a reserved kind. It is registered, so `ldp plan` checks a report file and the readers of dataset
+  configs leave it alone (#169).
+
+### Fixed
+
+- Native views, the sandbox of `ldp mcp` and the views of `ldp dbt` find the rows with a NaN in a file that pyiceberg
+  wrote, on DuckDB 2.0.1 (#177). DuckDB 2.0 does not find them unless the scan or the setting `parquet_can_have_nan` says
+  that the file can have NaN, because pyarrow leaves NaN out of the minimum and maximum of a row group, so a filter such
+  as `isnan(x)` found no row. The scans pass `can_have_nan => true` where DuckDB has the setting, and the sandbox sets it.
+- `snapshots()` and `files()` give their documented columns on DuckDB 1.4, 1.5 and 2.0, which report different columns
+  (#177).
 
 ## [0.1.5] - 2026-11-20
 

@@ -18,8 +18,20 @@ A modern, modular, and developer-friendly platform for local data engineering, a
 - [Orchestration](orchestration.md) runs the restaurant's nightly drops by window, with workflow files, backfills, retries, a laptop scheduler and Airflow.
 - [Gold layer](gold.md) publishes the restaurant's gold tables with an owner, a meaning and a gate, cuts releases, defines metrics and hands the tables to people as a page, an Excel file and a DuckDB file.
 - [Monitoring](monitoring.md) watches the restaurant's orders against an SLA, tells a person once when a monitor changes state and again when it recovers, shows every pipeline on one screen, and looks every 15 minutes from cron or launchd.
+- [Reporting](reporting.md) turns the gold tables into reports, a page that opens with no server, a site of pages and a daily message in Slack that goes out once, and points to a local dashboard and to BI tools.
 - [v0.1.1 hardening contract](design/v0_1_1.md): what each module does.
 - [Roadmap](roadmap.md) lists the milestones from 0.1.6 to 0.2.0 and what each one adds.
+
+## New in 0.1.6
+
+0.1.6 adds reports. A report is a JSON file that names the tables it reads, the queries it runs and the blocks it shows, and
+its tiles can name the metrics of the gold layer. `ldp report build` writes it as one HTML page that opens with no server,
+and a folder of reports as a site. Every report shows a data health panel from `ldp status`, and `metadata.freshness` can
+hold a report back when its data is stale. `ldp report send` delivers a report to Slack, a webhook or a file once for each
+window, a workflow can send it every morning, and a CSV source can be an https address, so a Google Sheet stays in sync.
+`ldp dashboard` serves a local page to browse the tables and read the reports, and `ldp gold duckdb --views` and a page of
+recipes open the gold tables in Superset, Metabase and Evidence. The [reporting guide](reporting.md) walks through all of
+it on the restaurant's gold tables, and every command in it runs in the tests.
 
 ## New in 0.1.5
 
@@ -74,8 +86,8 @@ from new `ldp` subcommands (`ldp catalog test`, `ldp schema`, `ldp plan`, `ldp r
 | [Spark (experimental)](spark.md) | The Scala Spark job and the PySpark engine on the same catalog |
 
 Most have a demo. These are `make demo-robotics`, `make demo-agent`, `make demo-warehouse`,
-`make demo-orchestration`, `make demo-gold`, `make demo-monitor`, `make demo-spark` and `make demo-rest`. `make demo-all` runs them all.
-`demo-warehouse` and `demo-gold` need the `dbt` and `excel` extras, and the two JVM demos need
+`make demo-orchestration`, `make demo-gold`, `make demo-monitor`, `make demo-bi`, `make demo-spark` and `make demo-rest`. `make demo-all` runs them all.
+`demo-warehouse` and `demo-gold` need the `dbt` and `excel` extras, `demo-bi` needs the `dbt` extra, and the two JVM demos need
 [scala-cli](https://scala-cli.virtuslab.org).
 
 ## 🏆 Issues to contribute on
