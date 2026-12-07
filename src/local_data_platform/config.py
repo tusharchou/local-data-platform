@@ -3,6 +3,11 @@
 A config describes one dataset with the 4W1H questions (who, what, where, when, how)
 plus a ``metadata`` block holding ``source``, ``target`` and optional ``quality``, ``docs`` and ``sla``
 sections. See ``docs/design/v0_1_1.md`` for the full schema.
+
+A config may have a ``metadata.insight`` in place of its ``source``. ``Config.from_dict`` and ``Config.from_json``
+expand it, see :mod:`local_data_platform.insights`, so the config that they return has the ``DUCKDB`` source that the
+insight makes, and the contract and the quality checks of its template, and the code that runs a config does not
+know the difference.
 """
 
 import json
@@ -13,6 +18,7 @@ from typing import Any
 
 from . import contracts
 from .exceptions import ConfigError
+from .insights.expand import expand_metadata
 from .monitoring import sla as sla_settings
 from .orchestration import retries, windows
 from .paths import resolve_path
@@ -52,7 +58,8 @@ class Config:
         Raises:
             ConfigError: If the dict is not a dataset config. That includes a file of another kind, such as a
                 ``Workflow``, a ``kind`` that is not written exactly as the registry has it, an ``apiVersion``
-                other than ``ldp/v1``, unknown top-level keys, and a missing or incomplete ``metadata``.
+                other than ``ldp/v1``, unknown top-level keys, and a missing or incomplete ``metadata``. For an
+                insight, a block that is not valid, and an input config that is not there.
         """
         if not isinstance(data, dict):
             raise ConfigError(f"config must be a JSON object, got {type(data).__name__}")
@@ -69,6 +76,8 @@ class Config:
         if api_version is not None and api_version != API_VERSION:
             raise ConfigError(f"config apiVersion must be {API_VERSION!r}, got {api_version!r}")
         fields = {key: value for key, value in data.items() if key not in ("apiVersion", "kind")}
+        if isinstance(fields.get("metadata"), dict) and "insight" in fields["metadata"]:
+            fields["metadata"] = dict(expand_metadata(fields["metadata"], base_dir=base_dir))
         config = cls(**fields, base_dir=Path(base_dir) if base_dir else None, api_version=api_version, kind=kind)
         config.validate()
         return config

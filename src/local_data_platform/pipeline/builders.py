@@ -29,7 +29,7 @@ _ICEBERG_TARGET_KEYS = _ICEBERG_SOURCE_KEYS | {"write_mode", "join_cols", "parti
 # ``path`` on an Iceberg block is a pre-0.1.1 leftover that Iceberg ignores.
 _ICEBERG_LEGACY_KEYS = {"path"}
 _BIGQUERY_KEYS = {"name", "format", "engine", "path", "credentials"}
-_DUCKDB_KEYS = {"name", "format", "path", "relation", "sql", "query_file", "inputs"}
+_DUCKDB_KEYS = {"name", "format", "path", "relation", "sql", "query_file", "inputs", "insight"}
 _EXCEL_KEYS = {"name", "format", "path", "sheet", "header_row"}
 
 

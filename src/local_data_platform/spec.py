@@ -23,7 +23,8 @@ the same with ``"kind": "Pipeline"`` as without it). Keys are
 sorted, there is no whitespace, formats are upper-case, write modes lower-case, the
 quality block is normalised to ``{"on_failure", "checks"}``, and local paths are
 made relative to the config's folder. The descriptive ``who``, ``what`` and
-``where`` are left out.
+``where`` are left out. A config whose source is an ``insight`` is hashed as the config that the insight becomes, with
+the SQL of its template written out, so a change to a parameter, to a template or to its checks is a change to the spec.
 
 ``idempotency_key`` follows SaaS design section 7.3: it hashes the pipeline, the
 target table and the logical window, never the spec hash, so redeploying a spec and
@@ -44,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
 
-from local_data_platform import contracts, notify, urls
+from local_data_platform import contracts, insights, notify, urls
 from local_data_platform.exceptions import ConfigError, PipelineNotFound
 from local_data_platform.monitoring import sla as sla_settings
 from local_data_platform.orchestration import retries, windows
@@ -176,6 +177,7 @@ def canonical_spec(config: Any, *, base_dir: str | os.PathLike | None = None) ->
             out[key] = data[key]
     metadata = data.get("metadata")
     if isinstance(metadata, Mapping):
+        metadata = insights.expand_metadata(metadata, base_dir=base)
         metadata = {k: v for k, v in metadata.items() if k not in HASH_EXCLUDED_METADATA}
         if "quality" in metadata:
             quality = _normalise_quality(metadata["quality"])
@@ -544,9 +546,11 @@ def json_schema() -> dict[str, Any]:
         "$defs": {
             "metadata": {
                 "type": "object",
-                "required": ["source", "target"],
+                "required": ["target"],
+                "oneOf": [{"required": ["source"]}, {"required": ["insight"]}],
                 "properties": {
                     "source": {"$ref": "#/$defs/source"},
+                    "insight": {"$ref": "#/$defs/insight"},
                     "target": {"$ref": "#/$defs/target"},
                     "quality": {"$ref": "#/$defs/quality"},
                     "observability": {"$ref": "#/$defs/observability"},
@@ -562,6 +566,24 @@ def json_schema() -> dict[str, Any]:
                     "docs": {"$ref": "#/$defs/docs"},
                     "lineage": {"$ref": "#/$defs/lineage"},
                     "sla": {"$ref": "#/$defs/sla"},
+                },
+            },
+            "insight": {
+                "type": "object",
+                "required": ["template", "inputs"],
+                "additionalProperties": False,
+                "description": "A named SQL template over the tables of a lake, in place of a source. A run makes the "
+                               "table from the template, with the contract and the quality checks of the template "
+                               "under the config's own 'docs' and 'quality'. A target with no write_mode replaces its "
+                               "table. ldp insights list names the templates, and ldp insights render shows the SQL.",
+                "properties": {
+                    "template": {"enum": insights.template_names(), "description": "The template."},
+                    "inputs": {"type": "object", "minProperties": 1, "additionalProperties": non_empty,
+                               "description": "The dataset config that writes each table that the template reads, by "
+                                              "the name that the template gives the table."},
+                    "params": {"type": "object", "description": "The value of each parameter of the template. A "
+                                                                "column is the name of a column, and a choice is one "
+                                                                "of its values."},
                 },
             },
             "lineage": {
@@ -863,6 +885,18 @@ def _check_block(problems: _Problems, block: Any, section: str) -> None:
                 _check_string(problems, credentials, "path", f"{where}.credentials")
 
 
+def _check_source(problems: _Problems, metadata: Mapping[str, Any]) -> None:
+    """Check the source of a config, or its insight, which makes the source and so takes its place."""
+    if "insight" not in metadata:
+        _check_block(problems, metadata.get("source"), "source")
+        return
+    if "source" in metadata:
+        problems.add("metadata.source",
+                     "an insight makes its own source, so a config has an insight or a source, and not both")
+    for path, message in insights.block_problems(metadata["insight"]):
+        problems.add(f"metadata.insight{path}", message)
+
+
 def _check_http_path(problems: _Problems, block: Mapping[str, Any], fmt: str, section: str, where: str) -> None:
     """Check an http(s) ``path``, which only a CSV source reads, and the ``timeout`` and ``max_bytes`` that go with it.
 
@@ -1111,11 +1145,11 @@ def _validate_pipeline(spec: Mapping[str, Any]) -> list[ConfigError]:
     if not isinstance(metadata, Mapping):
         problems.add("metadata", "is required and must be an object with 'source' and 'target'")
     else:
-        _check_block(problems, metadata.get("source"), "source")
+        _check_source(problems, metadata)
         _check_block(problems, metadata.get("target"), "target")
         _check_quality(problems, metadata.get("quality"))
         _check_schedule_and_window(problems, metadata)
-        _check_docs(problems, metadata, spec.get("who"))
+        _check_docs(problems, insights.contract_metadata(metadata), spec.get("who"))
         _check_sla(problems, metadata)
         _check_alerts(problems, metadata)
         _check_lineage(problems, metadata.get("lineage"))
@@ -1229,11 +1263,13 @@ def plan(config: Any, *, window: Any = None, base_dir: str | os.PathLike | None 
         ``{"config", "identifier", "kind", "valid", "errors", "notes", "api_version", "spec_hash",
         "route", "pipeline", "target", "write_mode", "catalog_type", "checks",
         "on_failure", "sinks", "sla", "schedule", "schedule_from", "window_size", "window_column", "timezone",
-        "source_path", "source_path_template", "window", "idempotency_key"}``. ``errors`` lists
+        "source_path", "source_path_template", "window", "idempotency_key", "insight"}``. ``errors`` lists
         messages and ``notes`` lists things worth knowing that are not errors, such as a ``when`` text that is
         no schedule. ``schedule`` is the config's ``metadata.schedule`` or the one its ``when`` means (and
         ``schedule_from`` says which); ``window_size``, ``window_column`` and ``timezone`` come from
-        ``metadata.window``; ``source_path`` is the source path, filled in for ``window`` when it has window
+        ``metadata.window``; ``insight`` is the template of a config that has a ``metadata.insight`` and ``None`` for
+        any other, and the plan is the one of the config that the insight becomes, with its SQL and its contract;
+        ``source_path`` is the source path, filled in for ``window`` when it has window
         placeholders, and ``source_path_template`` is the path as written when it has some. ``sla`` is the
         ``metadata.sla`` block with its defaults applied, and ``None`` when the config has none. The other fields are
         ``None`` when they can't be worked out. ``window`` may be one of the shortcuts ``yesterday``, ``last-week``
@@ -1257,7 +1293,7 @@ def plan(config: Any, *, window: Any = None, base_dir: str | os.PathLike | None 
         "spec_hash": None, "route": None, "pipeline": None, "target": None, "write_mode": None,
         "catalog_type": None, "checks": 0, "on_failure": None, "sinks": [], "sla": None, "schedule": None,
         "schedule_from": None, "window_size": None, "window_column": None, "timezone": None, "source_path": None,
-        "source_path_template": None, "window": None, "idempotency_key": None,
+        "source_path_template": None, "window": None, "idempotency_key": None, "insight": None,
     }
     if not errors:
         errors = validate_spec(data)
@@ -1285,6 +1321,14 @@ def _describe(result: dict[str, Any], spec: Mapping[str, Any], base: Path | None
     from local_data_platform.pipeline.registry import get_pipeline_class, make_route
 
     metadata = spec["metadata"]
+    if "insight" in metadata:
+        try:
+            metadata = insights.expand_metadata(metadata, base_dir=base)
+        except ConfigError as exc:
+            return [exc]
+        spec = {**spec, "metadata": metadata}
+    if insights.is_expanded(metadata):
+        result["insight"] = metadata["source"]["insight"]["template"]
     source, target = metadata["source"], metadata["target"]
     result["spec_hash"] = spec_hash(spec, base_dir=base)
     route = make_route(source["format"], target["format"], source.get("engine"))
@@ -1317,6 +1361,9 @@ def _describe(result: dict[str, Any], spec: Mapping[str, Any], base: Path | None
         result["target"] = f"{namespace}.{target['name']}"
         result["write_mode"] = str(target.get("write_mode") or "append").lower()
         result["catalog_type"] = str(catalog.get("type") or "local")
+        if result["insight"] and result["write_mode"] == "append":
+            result["notes"].append("write_mode append adds the rows of the insight again on every run, so the table "
+                                   "would hold each row once for every run. Leave write_mode out to replace the table")
     else:
         result["target"] = target.get("path")
         result["write_mode"] = "overwrite"
@@ -1498,6 +1545,7 @@ def _print_plan(item: Mapping[str, Any]) -> None:
         ("identifier", item["identifier"]),
         ("apiVersion", item["api_version"]),
         ("spec_hash", item["spec_hash"]),
+        *([("insight", item["insight"])] if item.get("insight") else []),
         ("route", f"{item['route']} [{item['pipeline']}]"),
         ("target", item["target"]),
         ("write_mode", item["write_mode"]),
