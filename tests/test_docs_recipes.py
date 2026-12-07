@@ -1,11 +1,18 @@
 """Runs every Python block in docs/recipes.md, in order, so the recipes can't drift from the API."""
 
+import datetime as dt
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from local_data_platform import urls
+from local_data_platform.cli import main
+from local_data_platform.exceptions import ConfigError
+from local_data_platform.report import load_report
+from local_data_platform.report.build import ReportBuildError, build_report
+from local_data_platform.report.health import ReportHeld
 from local_data_platform.spec import validate_spec
 from tests.docs_runner import parse_blocks, run_page
 
@@ -44,6 +51,8 @@ def test_every_recipe_runs_in_order(tmp_path):
                       "night 8: read 3 rows, wrote 1", "2026-07-01 pad thai 12 143.5",
                       "2026-07-02 green curry 10 124.0", "2026-07-03 tom yum 5 60.0"]) in out
     assert (tmp_path / "shop" / "sheet_sales.json").is_file() and (tmp_path / "warehouse").is_dir()
+    # The report recipe: a page that its folder keeps, from a table that the recipe wrote into a warehouse of its own.
+    assert (tmp_path / "site" / "daily_sales.html").is_file() and (tmp_path / "report_warehouse").is_dir()
 
 
 def _sheet_recipe() -> str:
@@ -92,3 +101,87 @@ def test_the_sheet_recipe_prints_the_cron_line_that_ldp_prints(tmp_path):
     run = run_page(page, work, languages=("bash",))
 
     assert len(run.outcomes) == 1 and "schedule tick" in run.stdout and "/shop/.ldp/schedule.log" in run.stdout
+
+
+WINDOW = "2026-07-01/2026-07-03"
+BUILT_AT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC")  # the one line of a page that a rerun changes
+
+
+def _report_recipe() -> str:
+    text = RECIPES.read_text()
+    return text.split("## Build a report from Python\n")[1].split("\n## ")[0]
+
+
+def _run_report_recipe(tmp_path: Path) -> Path:
+    """Run the Python block of the report recipe on a page of its own, in a folder of its own, and return the folder."""
+    pytest.importorskip("duckdb")
+    page = tmp_path / "report_recipe.md"
+    page.write_text(_report_recipe())
+    work = tmp_path / "work"
+    work.mkdir()
+    run_page(page, work, languages=("python",), timeout=300)
+    return work
+
+
+def test_the_report_recipe_command_line_builds_the_page_that_the_python_built(tmp_path):
+    work = _run_report_recipe(tmp_path)
+    blocks = [block for block in parse_blocks(RECIPES) if block.language == "bash" and "report build" in block.code]
+    assert len(blocks) == 1
+    assert blocks[0].code.strip() == f"ldp report build daily_sales.json --window {WINDOW} --out site/daily_sales.html"
+    page = work / "site" / "daily_sales.html"
+    from_python = page.read_text()
+    page.unlink()
+    command = tmp_path / "command.md"
+    command.write_text(f"```bash\n{blocks[0].code}```\n")
+
+    run_page(command, work, languages=("bash",))
+
+    from_command = page.read_text()
+    assert BUILT_AT.sub("TIME", from_command) == BUILT_AT.sub("TIME", from_python)
+    assert BUILT_AT.search(from_python), "the time of the build is on the page, the one line that a rerun changes"
+
+
+def test_the_report_recipe_reads_the_table_as_it_is_and_cuts_a_day_in_utc(tmp_path):
+    work = _run_report_recipe(tmp_path)
+
+    page = (work / "site" / "daily_sales.html").read_text()
+
+    assert "no release has been cut yet" in page
+    assert load_report(work / "daily_sales.json").timezone == "UTC"
+    assert "2026-07-01 00:00 to 2026-07-03 00:00, UTC" in page
+    assert "551.00" in page, "the tile is the revenue of 1 and 2 July, 303.5 and 247.5"
+
+
+def test_the_report_recipe_names_what_raises_and_the_command_exits_with_1(tmp_path, monkeypatch):
+    work = _run_report_recipe(tmp_path)
+    monkeypatch.chdir(work)
+    spec = json.loads((work / "daily_sales.json").read_text())
+
+    def write(name, change):
+        edited = json.loads(json.dumps(spec))
+        change(edited["metadata"])
+        (work / name).write_text(json.dumps(edited))
+
+    def build(name):
+        return main(["report", "build", name, "--window", WINDOW, "--out", f"site/{name[:-5]}.html"])
+
+    write("no_query.json", lambda metadata: metadata["blocks"][1].update(query="nowhere"))
+    with pytest.raises(ConfigError, match=r"metadata\.blocks\[1\]"):
+        load_report("no_query.json")
+    assert build("no_query.json") == 1
+
+    write("bad_query.json", lambda metadata: metadata["queries"]["by_city"].update(sql="SELECT nothing FROM sales"))
+    with pytest.raises(ReportBuildError):
+        build_report(load_report("bad_query.json"), WINDOW, out="site/bad_query.html")
+    assert build("bad_query.json") == 1
+
+    write("held.json", lambda metadata: metadata.update(freshness={"max_age_hours": 1e-9, "on_stale": "block"}))
+    # The command gives 3 for a held report, which the tests of the data health show. For a table that no pipeline
+    # writes, the gate gives the freshness monitor a limit of whole minutes and at least 1, so a table that was
+    # written a moment ago is not stale for the real clock, and this test builds with a clock in 2030.
+    late = dt.datetime(2030, 1, 1, tzinfo=dt.timezone.utc)
+    with pytest.raises(ReportHeld):
+        build_report(load_report("held.json"), WINDOW, out="site/held.html", clock=lambda: late)
+
+    assert not list((work / "site").glob("no_query*")) + list((work / "site").glob("bad_query*"))
+    assert not (work / "site" / "held.html").exists(), "a held report writes nothing"

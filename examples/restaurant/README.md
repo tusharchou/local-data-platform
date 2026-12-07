@@ -16,7 +16,7 @@ This is the `warehouse` layer. It is the first layer of an example that the late
 `--layer` runs one layer, and the layers that it needs first. Without the `dbt` or the `excel`
 extra, `run.py` says which one to install and exits with 1. The design is in [PRD.md](PRD.md), and the
 [warehousing guide](../../docs/warehousing.md) does the same steps by hand with the `ldp` commands. The second layer,
-`orchestration`, is [below](#the-orchestration-layer), and the third, `gold`, is [below that](#the-gold-layer). The [gold layer guide](../../docs/gold.md) does the steps of the third layer by hand. The fourth, `monitoring`, is [after that](#the-monitoring-layer), and the [monitoring guide](../../docs/monitoring.md) does its steps by hand. The fifth, `bi`, is [the last one](#the-bi-layer).
+`orchestration`, is [below](#the-orchestration-layer), and the third, `gold`, is [below that](#the-gold-layer). The [gold layer guide](../../docs/gold.md) does the steps of the third layer by hand. The fourth, `monitoring`, is [after that](#the-monitoring-layer), and the [monitoring guide](../../docs/monitoring.md) does its steps by hand. The fifth, `bi`, is [the last one](#the-bi-layer), and the [reporting guide](../../docs/reporting.md) does its steps by hand.
 
 ## What happens
 
@@ -443,8 +443,11 @@ pip install "local-data-platform[notebook]"
 ldp dashboard --config ldp_demo/restaurant/config --reports ldp_demo/restaurant/reports
 ```
 
-The [dashboard guide](../../docs/dashboard.md) describes the live page, and the [BI tool recipes](../../docs/bi_tools.md)
-open the DuckDB file in Superset, Metabase and Evidence.
+The [reporting guide](../../docs/reporting.md) does the same steps by hand with the `ldp` commands. It writes a report
+from one table to tiles, charts and a sentence, lets a tile name a metric, explains the window and the time zone, holds a
+report back when its data is stale, builds a folder into a site, and sends a report to a stub of Slack once and every
+morning. The [dashboard guide](../../docs/dashboard.md) describes the live page, and the
+[BI tool recipes](../../docs/bi_tools.md) open the DuckDB file in Superset, Metabase and Evidence.
 
 ## Files
 

@@ -21,6 +21,7 @@ nav:
       - "Warehousing with Excel, CSV and dbt": warehousing.md
       - "Orchestrating with workflows, backfills and a scheduler": orchestration.md
       - "A gold layer with contracts, releases, metrics and files": gold.md
+      - "Reports with a page, a site and a daily message in Slack": reporting.md
       - "BI tools on the gold DuckDB file": bi_tools.md
       - "A local dashboard in the browser": dashboard.md
       - "Run a config from Airflow 3": airflow.md
@@ -31,6 +32,7 @@ nav:
       - "Pipeline registry and factory": design/factory_registry.md
       - "Warehousing with dbt": design/warehousing.md
       - "v0.1.4 gold layer contract": design/v0_1_4.md
+      - "v0.1.6 reporting contract": design/v0_1_6.md
   - Roadmap: roadmap.md
   - API Docs: api.md
   - "About LDP": wiki/VISION.md

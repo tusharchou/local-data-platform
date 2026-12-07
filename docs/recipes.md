@@ -459,3 +459,78 @@ count a customer once for each month. After `make demo-warehouse`, this prints t
 ```bash
 ldp metrics query ldp_demo/restaurant/config churn_rate,active_customers --grain month
 ```
+
+## Build a report from Python
+
+Needs the `duckdb` extra. A report is a JSON file that names the tables it reads, the queries it runs and the blocks it
+shows. `build_report` runs it for a window and writes it as one HTML page that opens with no server, or as Markdown or
+JSON. This recipe writes a small table, writes the report from a dict and builds it twice, as a page and as Markdown. The
+[reporting guide](reporting.md) does the same on the gold tables of the restaurant, and goes on to a site and to a daily
+message in Slack.
+
+```python
+import datetime as dt
+import json
+from pathlib import Path
+
+import pyarrow as pa
+
+from local_data_platform.format.iceberg import Iceberg
+from local_data_platform.report import load_report
+from local_data_platform.report.build import build_report
+
+# The table to report on. In a project it is a gold table.
+days = [dt.date(2026, 7, 1)] * 2 + [dt.date(2026, 7, 2)] * 2 + [dt.date(2026, 7, 3)] * 2
+catalog = {"identifier": "shop", "warehouse_path": "report_warehouse"}
+Iceberg("sales", catalog).put(pa.table({
+    "day": days, "city": ["BKK", "NYC"] * 3, "orders": [12, 9, 14, 11, 13, 8],
+    "revenue": [143.5, 117.0, 160.0, 130.5, 150.0, 99.0]}))
+
+# A report finds its tables through a catalog file. A query sees the window as $window_start and $window_end.
+Path("catalog.json").write_text(json.dumps({"catalog": catalog}))
+IN_WINDOW = "day >= CAST($window_start AS DATE) AND day < CAST($window_end AS DATE)"
+report = {
+    "apiVersion": "ldp/v1", "kind": "Report", "identifier": "daily_sales",
+    "who": "owner@example.com", "what": "Orders and revenue by city",
+    "metadata": {
+        "tables": {"catalog": ["catalog.json"]},
+        "queries": {
+            "total": {"sql": f"SELECT sum(revenue) AS revenue FROM sales WHERE {IN_WINDOW}"},
+            "by_city": {"sql": "SELECT city, CAST(sum(orders) AS BIGINT) AS orders, sum(revenue) AS revenue "
+                               f"FROM sales WHERE {IN_WINDOW} GROUP BY city ORDER BY revenue DESC"}},
+        "blocks": [
+            {"type": "kpi", "title": "Revenue", "query": "total", "value": "revenue", "format": "number:2"},
+            {"type": "bar", "title": "Revenue by city", "query": "by_city", "x": "city", "y": "revenue"},
+            {"type": "table", "query": "by_city"}]}}
+Path("daily_sales.json").write_text(json.dumps(report, indent=2))
+
+window = "2026-07-01/2026-07-03"
+page = build_report(load_report("daily_sales.json"), window, out="site/daily_sales.html")
+print(page.output, page.format)
+print(page.run.tables["by_city"].to_pylist())
+
+text = build_report(load_report("daily_sales.json"), window, fmt="md")
+print(next(line for line in text.document.splitlines() if line.startswith("- **Revenue**")))
+```
+
+<!-- docs-runner: output -->
+```text
+site/daily_sales.html html
+[{'city': 'BKK', 'orders': 26, 'revenue': 303.5}, {'city': 'NYC', 'orders': 20, 'revenue': 247.5}]
+- **Revenue** 551.00
+```
+
+The window `2026-07-01/2026-07-03` is the two days of 1 and 2 July, because the end of a window is the first moment after
+it, and a day is cut in UTC unless the report sets `timezone`. The queries read the table as it is, because no gold
+release has been cut for it. After `ldp gold build` they read the tables of the current release, and the page says which
+snapshot of each table it read. Open `site/daily_sales.html` in a browser to see the tile, the bar chart, the table and
+the data health panel. It needs no server and loads nothing.
+
+A mistake is an exception, and nothing is written. `load_report` raises `ConfigError` with every problem of the file and
+the JSON path of each, `build_report` raises `ReportBuildError` when a query fails, and `ReportHeld` when
+`metadata.freshness` holds the report back. The command line exits with 1 for the first two and with 3 for the held
+report, see [Exit statuses](reporting.md#exit-statuses). This command builds the same page as the Python above.
+
+```bash
+ldp report build daily_sales.json --window 2026-07-01/2026-07-03 --out site/daily_sales.html
+```
