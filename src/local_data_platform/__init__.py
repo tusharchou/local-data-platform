@@ -15,7 +15,7 @@ from .config import Config
 from .exceptions import EngineNotFound, PipelineNotFound, TableNotFound
 from .paths import resolve_path
 
-__version__ = "0.1.5"
+__version__ = "0.1.6"
 
 Transaction = namedtuple("Transaction", ["query", "desc"])
 
