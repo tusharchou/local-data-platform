@@ -6,13 +6,18 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-Work towards 0.1.6 Business Intelligence Reporting Dashboarding, see `docs/roadmap.md`. A report is a JSON file that names
+Work towards 0.1.7 Data Science Insights, see `docs/roadmap.md`.
+
+## [0.1.6] - 2026-12-07
+
+Milestone 0.1.6 Business Intelligence Reporting Dashboarding, see `docs/roadmap.md`. A report is a JSON file that names
 the tables it reads, the queries it runs and the blocks it shows, and its tiles can name the metrics of the gold layer.
 `ldp report build` writes it as one HTML page that opens with no server, or a folder of reports as a site, every report
 shows a data health panel from `ldp status`, and `ldp report send` delivers it to Slack, a webhook or a file once for each
 window. A workflow can send a report every morning, a CSV source can be an https address so that a Google Sheet stays in
 sync, `ldp dashboard` serves a local page in the browser, and a page of recipes opens the gold DuckDB file in Superset,
-Metabase and Evidence. The guide is `docs/reporting.md`, and `make demo-bi` runs the example.
+Metabase and Evidence. The guide is `docs/reporting.md`, and `make demo-bi` runs the example. The release tag for this
+version is `v0.1.6`.
 
 ### Added
 
@@ -75,7 +80,7 @@ Metabase and Evidence. The guide is `docs/reporting.md`, and `make demo-bi` runs
   writes `gold.duckdb`. `examples/restaurant/webhook_stub.py` is the stub, a server of the standard library on 127.0.0.1
   that answers `ok` as Slack does. `make demo-bi` runs the layer offline in a few seconds, it needs the `dbt` extra, and
   `make demo-all` includes it.
-- The reporting guide, the contract and a recipe. `docs/reporting.md` is a Learn chapter on the restaurant example, in
+- The reporting guide, the contract and a recipe (#181). `docs/reporting.md` is a Learn chapter on the restaurant example, in
   nine parts, and every command in it runs in the test suite. `docs/design/v0_1_6.md` is the contract of the milestone,
   with a table of what is implemented. `docs/recipes.md` has a recipe that builds a report from Python.
 

@@ -301,7 +301,9 @@ def test_the_changelog_lists_the_milestone():
     # under Unreleased until the release pull request, and under its own version after it
     section = changelog.split("0.1.6 Business Intelligence Reporting Dashboarding", 1)[1].split("\n## [", 1)[0]
 
-    for number in range(169, 180):  # the pull requests of the milestone, and the fix of DuckDB 2 between them
+    # The pull requests of the milestone, with the fix of DuckDB 2 between them, and the guide.
+    # The guide is 181 because 180 is the fix of the docs pin, which was merged before it.
+    for number in [*range(169, 180), 181]:
         assert f"#{number}" in section, number
     for words in ("ldp report check", "ldp report build", "ldp report send", "`metadata.freshness`",
                   "`metadata.after`", "`report.held`", "`report.delivered`", "`report.skipped_duplicate`", "--views",
@@ -317,7 +319,7 @@ def test_the_contract_has_a_state_for_each_item_and_names_files_that_exist():
     rows = re.findall(r"^\| (R\d+) \| (.+) \|$", status, flags=re.MULTILINE)
 
     assert [name for name, _ in rows] == [f"R{number}" for number in range(1, 12)]
-    assert all(state.startswith("Done") for _, state in rows)
+    assert all(re.match(r"Done \(#\d+\), with ", state) for _, state in rows), "each item is a pull request"
     for name in sorted(set(re.findall(r"`(tests/[\w/.]+)`", text))):
         assert (REPO_ROOT / name).exists(), name
     table = text.split("## What the milestone adds", 1)[1].split("\n## ", 1)[0]

@@ -20,7 +20,7 @@ A modern, modular, and developer-friendly platform for local data engineering, a
 - [Monitoring](monitoring.md) watches the restaurant's orders against an SLA, tells a person once when a monitor changes state and again when it recovers, shows every pipeline on one screen, and looks every 15 minutes from cron or launchd.
 - [Reporting](reporting.md) turns the gold tables into reports, a page that opens with no server, a site of pages and a daily message in Slack that goes out once, and points to a local dashboard and to BI tools.
 - [v0.1.1 hardening contract](design/v0_1_1.md): what each module does.
-- [Roadmap](roadmap.md) lists the milestones from 0.1.6 to 0.2.0 and what each one adds.
+- [Roadmap](roadmap.md) lists the milestones from 0.1.7 to 0.2.0 and what each one adds.
 
 ## New in 0.1.6
 
