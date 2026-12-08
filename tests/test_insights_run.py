@@ -334,7 +334,9 @@ def test_render_says_what_is_wrong_with_a_config_that_does_not_load(tmp_path, ca
 def test_list_names_every_template_with_its_question(capsys):
     assert main(["insights", "list"]) == 0
     out = capsys.readouterr().out
-    assert "activity  How many events there were and how many entities were active, for each period." in out
+    assert "activity   How many events there were and how many entities were active, for each period." in out
+    assert "churn      How many of the entities that were active in one period were not active in the next" in out
+    assert "retention  How many of the entities that began in one period are still active" in out
     assert "ldp insights show activity" in out
 
 
@@ -488,8 +490,8 @@ def test_an_unknown_template_is_named_with_the_templates_that_exist(tmp_path, ca
     load_events(tmp_path)
     path = insight(tmp_path)
     data = json.loads(path.read_text())
-    data["metadata"]["insight"]["template"] = "churn"
+    data["metadata"]["insight"]["template"] = "weather"
     write(path, data)
     assert main(["run", str(path)]) == 1
-    assert "metadata.insight.template: 'churn' is not an insight template. The templates are activity" in (
-        capsys.readouterr().err)
+    assert "metadata.insight.template: 'weather' is not an insight template. The templates are activity, churn, " \
+           "retention." in capsys.readouterr().err

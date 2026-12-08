@@ -975,6 +975,21 @@ ldp run insights/monthly_activity.json
   config says more. The latest period of the data has `complete` false, because later events can still change it. A period
   with no event has no row, and an event with no time or no entity is left out. The table has the columns `period`,
   `events`, `active_entities` and `complete`, and it has to pass five checks before it is written.
+- **The `churn` template** says for each period how many of the entities that were active in the period before were not
+  active in this one. An entity is active as it is for `activity`, with `min_events` events or more in the period, and it
+  churns in the first period in which it is not active after a period in which it was. The table has the columns
+  `period`, `entities_at_start`, `churned`, `churn_rate` and `active_entities`, and it has to pass seven checks. The
+  first period of the data has no row, because none comes before it, and neither has the latest, which later events can
+  still change. A period in which nothing happened has a row, and `churn_rate` is empty when no entity was active in the
+  period before. It is the rule of the `churn_by_month` model of the restaurant example, so its rows are the rows of
+  the `churn_rate` metric for every month except the latest.
+- **The `retention` template** follows the cohorts. The cohort of an entity is the first period in which it was active.
+  The table has a row for each cohort and for each period from its own up to the one before the latest period of the
+  data, with the columns `cohort`, `periods_since`, `cohort_size`, `active_entities` and `retention_rate`, and it has to
+  pass seven checks. A period in which no entity of the cohort was active has a row with 0, so an entity that comes back
+  later shows in the period it comes back. The latest period has no row.
+- **The restaurant example** has a config for each of them in `examples/restaurant/insights`. They read the orders, and
+  [its README](examples/restaurant/README.md#the-churn-and-the-cohorts-as-insights) runs them.
 - **A value is never pasted into the SQL.** A parameter has a kind. A column is written as a quoted identifier, a choice
   and a string as string literals, and a number or a flag from its own value after it was checked, so no value can end the
   query that it is in. `ldp plan` and `ldp run` name a value that does not fit, with its path in the config, before any
