@@ -267,6 +267,7 @@ call:
 | `ldp metrics list DIR [--json]` | One row for each metric of the `metrics.json` files of a folder, with its description, owner, format, table, dimensions and grains. See [Define metrics](#define-metrics) | `metrics.load_metrics(folder)` |
 | `ldp metrics validate DIR [--json]` | Check every name and expression of the metrics against the schema of the gold tables, list every problem, and exit with 1 if there is one. No row is read, and `ldp gold build` runs the same check | `metrics.validate_folder(folder)` |
 | `ldp metrics query DIR METRICS [--by DIMS] [--grain GRAIN] [--filter DIM=VALUE] [--from DAY] [--to DAY] [--release RN\|--live] [--sql] [--out FILE] [--raw] [--json]` | Compute metrics from the current release of the gold tables, grouped and filtered, and print them in their format. `--sql` prints the SQL and runs nothing, and `--out` writes CSV, Parquet or JSONL | `metrics.query(folder, metrics, by=..., grain=..., filters=[...])` returns a `pyarrow.Table` |
+| `ldp insights list\|show\|render` | List the insight templates with the question that each answers, show what one template reads, takes and returns, or print the SQL that `ldp run` gives to DuckDB for an insight config. No table is read. See [Insights from a template](#insights-from-a-template) | `insights.templates()`, `insights.get_template(name)`, `Config.from_json(path).source["sql"]` |
 | `ldp report check REPORT [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--json]` | Check a report file, or every report file of a folder, and run each of its queries and metric blocks once in a locked-down DuckDB on the gold tables of the current release. It lists the rows, the columns and the time of each, the version of each table that was read, and every problem by its JSON path, and exits with 1 if there is one. See [Define a report](#define-a-report) | `report.check_report(path, window)`, `report.run_queries(report, window)` |
 | `ldp report build REPORT_OR_FOLDER --out PATH [--format html\|md\|json] [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S]` | Run a report as `ldp report check` does and write it as one self-contained HTML page, as Markdown, or as JSON. The page has the key figures, charts drawn inline as SVG, tables and texts, and a footer that names each table that was read with its release and snapshot, the window, the time zone and the time of the build. `--out` is a path, a `file://`, `s3://` or `gs://` address, or `-` for standard output. A report with a problem is not written, and the file that was there stays. Every report shows a data health panel, one row for each table that it read, from the rows of `ldp status`. With `metadata.freshness`, a stale table puts a banner on the report, or with `on_stale` `block` holds it back, writes nothing and exits with 3. A build is recorded as run events in the sinks of `metadata.observability`, and `ldp runs REPORT` lists the builds. Given a folder, it builds every report file of it as a site, a page for each report and an `index.html` with a card for each, and exits with 1 when any report failed. See [Define a report](#define-a-report) | `report.build.build_report(report, window, out=path)`, `report.health.collect(report, reads, now)`, `report.site.build_site(folder, out, window)` |
 | `ldp report send REPORT --window W [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--dry-run] [--force]` | Run a report for a window and send it to each destination of `metadata.delivery`, which is a `slack` channel, a `webhook` or a `file`. Slack gets a message with Block Kit blocks that has the title, the window, each key figure with its change, the first table, the data health and a link to the page. A webhook gets the JSON of `ldp report build --format json`, and a file gets the page. The address of a destination is in the environment variable that the report names and is never printed or recorded. A delivery has an idempotency key made from the report, the window and the destination, and a destination that got the report for the window is skipped, unless `--force` sends it again. HTTP 429 and 5xx answers are sent again with backoff. `--dry-run` prints each payload and sends nothing. `W` is `START/END`, or `yesterday`, `last-week` or `last-month`, counted in the time zone of the report. A report that `metadata.freshness` holds back, or that waits for a pipeline of `metadata.after` that has no published run for the window, is not sent and the exit status is 3, and the exit status is 1 when a destination did not get the report. See [Define a report](#define-a-report) and [Send a report on a schedule](#send-a-report-on-a-schedule) | `report.deliver.send_report(report, window)`, `report.deliver.slack_payload(run)` |
@@ -283,6 +284,7 @@ and a `metadata` block:
 | Key | What it holds |
 |---|---|
 | `metadata.source` | `name`, `format` (`CSV`, `PARQUET`, `ICEBERG`, `JSON`, `DUCKDB` or `XLSX`), and a `path` (local, `s3://` or `gs://`, and it may have `{window_start:FORMAT}` placeholders, see [Windows](#windows)) or, for Iceberg, a `catalog`. A `CSV` source `path` may also be an `https://` address, with `timeout` and `max_bytes`, see [A Google Sheet as a source](#a-google-sheet-as-a-source). A `DUCKDB` source also has one of `relation` (a table or view) and `sql` (one `SELECT` query), see [A DuckDB file as a source](#a-duckdb-file-as-a-source). An `XLSX` source may have `sheet` and `header_row`, see [An Excel sheet as a source](#an-excel-sheet-as-a-source) |
+| `metadata.insight` | In place of `metadata.source`, the `template` of an insight, the `inputs` that say which dataset config writes each table the template reads, and the `params` of the template. A config has an insight or a source and never both, see [Insights from a template](#insights-from-a-template) |
 | `metadata.target` | The same, plus for Iceberg `write_mode` (`append`, `overwrite` or `upsert`), `join_cols` for upserts, and `partition_by` |
 | `metadata.target.catalog` | `type` (`local` by default, `sql`, `rest` or `glue`) and that type's keys; see [Catalogs](#catalogs-and-object-storage) |
 | `metadata.quality` | `on_failure` (`fail` or `warn`) and a list of `checks`: `row_count`, `not_null`, `unique`, `accepted_values`, `range`, `freshness`, `schema`, and the temporal checks `monotonic`, `max_skew`, `rate_below` and `max_gap` |
@@ -936,6 +938,59 @@ ORDER BY 1
 `ldp mcp` has two more tools for the same numbers, `list_metrics` and `query_metric`, see
 [MCP server for agents](#mcp-server-for-agents). The gold catalog shows the metrics of each table, in `ldp gold show`,
 on the page of `ldp gold docs`, and in its search.
+
+### Insights from a template
+
+An insight is a question that a data scientist is asked first, written once as a SQL template and run on your own tables.
+A dataset config says `metadata.insight` where it would say `metadata.source`. It names a template, the config of each
+table that the template reads and a value for each parameter. `ldp run` makes an Iceberg table from it, and the template
+brings the contract and the quality checks of that table, so the table is a gold table that is documented and checked
+before anyone reads it.
+
+```json
+{
+  "identifier": "monthly_activity",
+  "who": "customer insights",
+  "metadata": {
+    "insight": {
+      "template": "activity",
+      "inputs": {"events": "../config/orders.json"},
+      "params": {"entity": "customer_id", "time": "order_ts", "grain": "month"}
+    },
+    "target": {"name": "monthly_activity", "format": "ICEBERG",
+               "catalog": {"identifier": "gold", "warehouse_path": "../warehouse"}}
+  }
+}
+```
+
+```bash
+ldp insights list                                    # the templates, with the question that each answers
+ldp insights show activity                           # the tables it reads, its parameters, its columns and its checks
+ldp insights render insights/monthly_activity.json   # the SQL that ldp run gives to DuckDB, with nothing run
+ldp run insights/monthly_activity.json
+```
+
+- **The `activity` template** counts the events and the active entities of each `day`, `week`, `month`, `quarter` or
+  `year`. An entity is active in a period when it has `min_events` events or more in it, and `min_events` is 1 unless the
+  config says more. The latest period of the data has `complete` false, because later events can still change it. A period
+  with no event has no row, and an event with no time or no entity is left out. The table has the columns `period`,
+  `events`, `active_entities` and `complete`, and it has to pass five checks before it is written.
+- **A value is never pasted into the SQL.** A parameter has a kind. A column is written as a quoted identifier, a choice
+  and a string as string literals, and a number or a flag from its own value after it was checked, so no value can end the
+  query that it is in. `ldp plan` and `ldp run` name a value that does not fit, with its path in the config, before any
+  table is read.
+- **The config can add to the contract.** `metadata.docs` replaces the description, the owner and the grain of the
+  template and adds columns and tags, and `metadata.quality` adds checks to those of the template. A failing check holds
+  the run back and exits with 3, as it does for every table. An insight is a function of the whole of its input, so a
+  target that has no `write_mode` overwrites its table, and a `write_mode` that the config does say is kept, though
+  `ldp plan` notes that `append` adds the rows of the insight again on every run.
+- **It is an ordinary pipeline.** An insight runs through the `DUCKDB` source with `inputs`, so
+  [`ldp gold build`](#build-the-gold-tables) builds it after the tables it reads, and `ldp plan`, `ldp query`, a
+  workflow, the monitors and `ldp status` need no change. Its spec hash covers the template, the SQL that the parameters
+  make and the checks, so a changed template is a changed pipeline. An insight that reads a table that is not there yet
+  says which pipeline to run first.
+- **In code**, `local_data_platform.insights.register_template(Template(...))` adds a template of your own,
+  `get_template("activity")` returns one, and `Config.from_json(path).source["sql"]` is the SQL of an insight config.
 
 ### Define a report
 

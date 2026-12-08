@@ -31,6 +31,7 @@ Commands::
     ldp alert test CONFIG                  (notify)
     ldp report check REPORT_OR_DIR [--window WINDOW] [--param NAME=VALUE] [--release RN | --live]   (report.cli)
     ldp report build REPORT --out PATH [--format html|md|json] [--window WINDOW] [--release RN | --live]   (report.cli)
+    ldp insights list|show|render ...      (insights.cli)
 
 The commands in the second group are added by the ``add_cli`` function of the module named
 next to them (``docs/design/v0_1_1_platform.md`` C9).
@@ -102,6 +103,7 @@ MODULE_COMMANDS = (
     ("local_data_platform.notify", ("alert",)),
     ("local_data_platform.report.cli", ("report",)),
     ("local_data_platform.dashboard.cli", ("dashboard",)),
+    ("local_data_platform.insights.cli", ("insights",)),
 )
 """``(module, commands)``: each module's ``add_cli(subparsers, parents=...)`` registers its commands."""
 
