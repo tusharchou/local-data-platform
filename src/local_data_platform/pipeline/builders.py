@@ -13,6 +13,7 @@ from local_data_platform.exceptions import ConfigError
 from local_data_platform.format.csv import CSV
 from local_data_platform.format.excel import Excel
 from local_data_platform.format.iceberg import Iceberg
+from local_data_platform.format.jsonl import JSONL
 from local_data_platform.format.parquet import Parquet
 from local_data_platform.logger import get_logger
 from local_data_platform.store.source.duckdb import DuckDBTable
@@ -24,6 +25,7 @@ SECTIONS = ("source", "target")
 
 _FILE_KEYS = {"name", "format", "path"}
 _CSV_KEYS = _FILE_KEYS | {"timeout", "max_bytes"}
+_JSONL_KEYS = _FILE_KEYS | {"columns"}
 _ICEBERG_SOURCE_KEYS = {"name", "format", "catalog"}
 _ICEBERG_TARGET_KEYS = _ICEBERG_SOURCE_KEYS | {"write_mode", "join_cols", "partition_by", "schema_evolution"}
 # ``path`` on an Iceberg block is a pre-0.1.1 leftover that Iceberg ignores.
@@ -88,6 +90,22 @@ def parquet_from_config(config: Config, section: str = "source") -> Parquet:
     block = config_block(config, section, "PARQUET", _FILE_KEYS)
     return Parquet(name=_require(block, "name", section), path=_require(block, "path", section),
                    base_dir=config.base_dir)
+
+
+def jsonl_from_config(config: Config, section: str = "source") -> JSONL:
+    """Build a :class:`~local_data_platform.format.jsonl.JSONL` source from ``{"name", "format": "JSONL", "path"}``.
+
+    The block can also have ``columns``, an object of column name to type, which pins the type of those columns in
+    every file, see :class:`~local_data_platform.format.jsonl.JSONL`. ``path`` resolves against the config's folder, and
+    it may have ``{window_start:FORMAT}`` placeholders, which a windowed run fills in. The file is not opened here, only
+    when the source is read.
+
+    Raises:
+        ConfigError: If the block is incomplete, or ``columns`` is not an object of names and readable types.
+    """
+    block = config_block(config, section, "JSONL", _JSONL_KEYS)
+    return JSONL(name=_require(block, "name", section), path=_require(block, "path", section),
+                 base_dir=config.base_dir, columns=block.get("columns"))
 
 
 def duckdb_from_config(config: Config, section: str = "source") -> DuckDBTable:
@@ -210,5 +228,6 @@ __all__ = [
     "duckdb_from_config",
     "excel_from_config",
     "iceberg_from_config",
+    "jsonl_from_config",
     "parquet_from_config",
 ]

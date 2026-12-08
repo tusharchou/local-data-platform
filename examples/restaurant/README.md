@@ -166,6 +166,74 @@ The five late orders belong to customers who had ordered in May and not in June,
 When the orders arrive, June's churn falls from 21 of 74 customers to 16 of 74. The snapshot that `churn_by_month` had
 after batch 1 still holds the old number, and `ldp query --snapshot` reads it.
 
+## The app events
+
+The app that the guests order with sends events too, and a collector lands them as JSON Lines, one file for each day
+that they arrived. `generate.py --events` writes the files of 1 to 7 August, 1179 events of 1155 different ids. Each of
+the 30 orders of those days is a session that ends in an `order_placed` event with the order's id and total. 186 other
+sessions are guests who browse and stop at an earlier step, and three messages a day go out to some of the guests, 413
+in all, of which 136 are answered. The delivery is not clean. 24 events were sent twice with the same `event_id`, and 37
+of the 1179 lines reached the collector after midnight, so the file of a day holds events of the day before.
+
+```bash
+python examples/restaurant/generate.py --events --out ldp_demo/restaurant/landing/events
+cp -r examples/restaurant/events ldp_demo/restaurant/events
+ldp plan ldp_demo/restaurant/events/app_events.json --window 2026-08-01/2026-08-02
+ldp backfill ldp_demo/restaurant/events/app_events.json --from 2026-08-01 --to 2026-08-04
+ldp backfill ldp_demo/restaurant/events/app_events.json --from 2026-08-02 --to 2026-08-04
+ldp query ldp_demo/restaurant/events/app_events.json "SELECT CAST(event_ts AS DATE) AS day, count(*) AS rows, count(DISTINCT event_id) AS events FROM app_events GROUP BY 1 ORDER BY 1"
+```
+
+The plan names the route, the target, the schedule and the file of the first window. The schedule is `@daily` because
+the `when` of the config is `daily`.
+
+```
+...
+route            JSONL -> ICEBERG [JSONLToIceberg]
+target           raw.app_events
+write_mode       append
+catalog          local
+quality          7 checks, on_failure=fail
+sinks            jsonl
+schedule         @daily (from when)
+window_size      day
+timezone         UTC
+source_path      ../landing/events/events_2026-08-01.jsonl
+window           2026-08-01T00:00:00Z/2026-08-02T00:00:00Z
+...
+```
+
+The first backfill loads three days, each as a window. The second asks for two of them again and skips both, so the table
+does not change. The query counts the rows and the different events of the table for each day that an event happened on.
+
+```
+[1/3] 2026-08-01T00:00:00Z/2026-08-02T00:00:00Z  published
+[2/3] 2026-08-02T00:00:00Z/2026-08-03T00:00:00Z  published
+[3/3] 2026-08-03T00:00:00Z/2026-08-04T00:00:00Z  published
+backfill app_events: 3 published, 0 skipped, 0 blocked, 0 failed in 0.1s. Events: ...
+backfill app_events: 0 published, 2 skipped, 0 blocked, 0 failed in 0.0s. Events: ...
+
+day         rows  events
+----------  ----  ------
+2026-08-01   147     142
+2026-08-02   157     153
+2026-08-03   175     170
+(3 rows)
+```
+
+The three files hold 479 lines of 465 different events, so 14 lines are copies, and the load keeps them. A query over the
+table counts `DISTINCT event_id`, as the one above does. 7 of the 147 rows of 1 August came in the file of 2 August, and
+the table has them in the partition of 1 August. The table is partitioned by `day(event_ts)`, and the three loads wrote 5
+data files in 3 partitions, so a filter on one day reads 1 or 2 of them. The config has no `window.column`, because a
+window that kept only the rows of its day would drop an event that arrives late.
+
+Seven checks hold a day back before it is written. A file that stops at noon fails `freshness`, because the newest event
+has to be within 6 hours of the end of the window. A platform that is not `ios` or `android`, a cart with a quantity
+below 1, an event with no id and an empty file each fail a check of their own, and the day loads when the file is fixed.
+`tests/test_app_events.py` works the numbers of this section out again in plain Python from the generator's events, and
+`tests/test_jsonl_source.py` tests the source. `run.py` does not copy the events into the work folder, so the layers of
+the walkthrough are as they were.
+
 ## The tables
 
 | Table | Made by | What it holds |
@@ -231,9 +299,11 @@ checked.
 | `order_lines_<batch>.csv` | 2195 in all | The lines of each order. In a daily drop a line also has the `order_ts` of its order, so that a window can pick the lines of a day |
 | `menu_items.csv`, `reviews.csv` | 36 and 94 | The menu, and the reviews of some orders |
 
-`python examples/restaurant/generate.py --out DIR` writes all of them. The walkthrough lands each batch as
-`landing/orders.csv` and `landing/order_lines.csv`, the way an export lands in the same place every time. Two
-restaurants, `R02` and `R04`, are in Mumbai, so that the rank of a restaurant in its city means something.
+`python examples/restaurant/generate.py --out DIR` writes all of them. With `--events` it writes the app events of
+[The app events](#the-app-events) and nothing else, an `events_<day>.jsonl` for each day from 1 to 7 August. The
+walkthrough lands each batch as `landing/orders.csv` and `landing/order_lines.csv`, the way an export lands in the same
+place every time. Two restaurants, `R02` and `R04`, are in Mumbai, so that the rank of a restaurant in its city means
+something.
 
 ## The orchestration layer
 

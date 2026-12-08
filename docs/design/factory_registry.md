@@ -95,6 +95,7 @@ Pipelines are chosen by a **registry** keyed by what a config declares, and buil
 | `DUCKDB` | `ICEBERG` | | `DuckDBToIceberg` | `name`, `path` of the DuckDB file, and one of `relation` or `sql` |
 | `XLSX` | `CSV` | | `ExcelToCSV` | `name`, `path` of the workbook, and optionally `sheet` and `header_row` |
 | `XLSX` | `ICEBERG` | | `ExcelToIceberg` | `name`, `path` of the workbook, and optionally `sheet` and `header_row` |
+| `JSONL` | `ICEBERG` | | `JSONLToIceberg` | `name`, `path` of the file, and optionally `columns` |
 
 **One SQL format.** `DUCKDB` to `ICEBERG` is the only route that publishes SQL-built data to
 Iceberg, and `DUCKDB` is the only SQL format. The source opens the DuckDB file read-only, runs a
@@ -102,6 +103,9 @@ table scan (`relation`) or one `SELECT` query (`sql`), and closes the file befor
 starts. Later work extends this route and does not add a second one: 0.1.4 adds `inputs` and
 `query_file` to the source block, and the 0.1.7 insights run through it. A `DUCKDB` block is a
 source only.
+
+A `JSONL` block is a source only. It reads newline-delimited JSON through `pyarrow.json`, one file for each micro-batch,
+and its optional `columns` pins the type of each column so that the files of different days load into one table.
 
 An `XLSX` block is a source only, and it reads a local workbook. The Excel reader is the `excel` extra, so
 the format module imports `openpyxl` when a sheet is read and not before, and without it the error is the

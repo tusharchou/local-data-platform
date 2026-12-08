@@ -283,7 +283,7 @@ and a `metadata` block:
 
 | Key | What it holds |
 |---|---|
-| `metadata.source` | `name`, `format` (`CSV`, `PARQUET`, `ICEBERG`, `JSON`, `DUCKDB` or `XLSX`), and a `path` (local, `s3://` or `gs://`, and it may have `{window_start:FORMAT}` placeholders, see [Windows](#windows)) or, for Iceberg, a `catalog`. A `CSV` source `path` may also be an `https://` address, with `timeout` and `max_bytes`, see [A Google Sheet as a source](#a-google-sheet-as-a-source). A `DUCKDB` source also has one of `relation` (a table or view) and `sql` (one `SELECT` query), see [A DuckDB file as a source](#a-duckdb-file-as-a-source). An `XLSX` source may have `sheet` and `header_row`, see [An Excel sheet as a source](#an-excel-sheet-as-a-source) |
+| `metadata.source` | `name`, `format` (`CSV`, `PARQUET`, `ICEBERG`, `JSON`, `DUCKDB`, `XLSX` or `JSONL`), and a `path` (local, `s3://` or `gs://`, and it may have `{window_start:FORMAT}` placeholders, see [Windows](#windows)) or, for Iceberg, a `catalog`. A `CSV` source `path` may also be an `https://` address, with `timeout` and `max_bytes`, see [A Google Sheet as a source](#a-google-sheet-as-a-source). A `DUCKDB` source also has one of `relation` (a table or view) and `sql` (one `SELECT` query), see [A DuckDB file as a source](#a-duckdb-file-as-a-source). An `XLSX` source may have `sheet` and `header_row`, see [An Excel sheet as a source](#an-excel-sheet-as-a-source). A `JSONL` source may have `columns`, the type of each column, see [Client events as a source](#client-events-as-a-source) |
 | `metadata.insight` | In place of `metadata.source`, the `template` of an insight, the `inputs` that say which dataset config writes each table the template reads, and the `params` of the template. A config has an insight or a source and never both, see [Insights from a template](#insights-from-a-template) |
 | `metadata.target` | The same, plus for Iceberg `write_mode` (`append`, `overwrite` or `upsert`), `join_cols` for upserts, and `partition_by` |
 | `metadata.target.catalog` | `type` (`local` by default, `sql`, `rest` or `glue`) and that type's keys; see [Catalogs](#catalogs-and-object-storage) |
@@ -611,6 +611,59 @@ adds the new ones, and a `schedule` makes `ldp schedule tick` read the sheet aga
 A night in which nobody changed the sheet reads it and writes no rows, an edited cell is one row, and a row that is deleted
 from the sheet stays in the table, unless `write_mode` is `overwrite`. See the recipe
 [A Google Sheet that stays in sync](docs/recipes.md#a-google-sheet-that-stays-in-sync).
+
+### Client events as a source
+
+A `JSONL` source reads a file of newline-delimited JSON, an object on each line, into an Iceberg table. It is made for the
+events that an app or a site sends, which reach a landing folder as small files all day. One file is a micro-batch and one
+day is a window, so a day is loaded once however often it runs again. This config loads the events of an app.
+
+```json
+{
+  "identifier": "app_events",
+  "when": "daily",
+  "metadata": {
+    "window": {"size": "day"},
+    "source": {"name": "app_events", "format": "JSONL",
+               "path": "../landing/events/events_{window_start:%Y-%m-%d}.jsonl",
+               "columns": {"event_id": "string", "event_ts": "timestamp[ms]", "event_type": "string",
+                           "user_id": "string", "quantity": "int64"}},
+    "target": {"name": "app_events", "format": "ICEBERG", "write_mode": "append",
+               "catalog": {"identifier": "raw", "warehouse_path": "../warehouse"},
+               "partition_by": [{"column": "event_ts", "transform": "day"}]}
+  }
+}
+```
+
+- **A line is an event.** Each key is a column, and a line that leaves a key out has a null there, so events of different
+  kinds, such as an order and the reply to a message, share one file and one table. Blank lines are skipped and a `.gz`
+  file is decompressed. A file with no lines is a table with no rows, which a `row_count` check can name.
+- **`columns` pins the types.** Without it the reader works out the type of each column from the file. Whole numbers are
+  `int64`, other numbers `double`, and text with a date and a time in whole seconds, such as `2026-08-01T10:00:00Z`, is
+  `timestamp[s]` in UTC. A time with a fraction, such as `2026-08-01T10:00:00.250Z`, is text, and one such line makes the
+  whole column text, which a partition by day cannot use. A key that no line of a file has is not a column of that file,
+  so the table would change with the data. A declared column is always there, null where no line has it, and has the same
+  type in every file. It can be `string`, `bool`, `int8` to `int64`, `uint8` to `uint64`, `float`, `double`,
+  `decimal128(p, s)`, or a timestamp in `s`, `ms` or `us`, with a time zone or without. An offset such as `+05:30` is
+  converted to UTC, and a time with no zone is read as UTC. A key that `columns` does not declare is still read, after the
+  declared ones. A key that is null on every line and is not declared has no type to write, so it is left out, and the
+  log says which.
+- **A window is a file.** `{window_start:%Y-%m-%d}` in the path makes the run of a day read the file of that day, and a
+  day that has run is skipped when it runs again, even when its file has changed. An event that reaches the collector
+  after its day was loaded belongs in a later file. Leave out `window.column`, which keeps only the rows whose time is in
+  the window and would drop that late event. A file that has not landed fails its window and names the file, and
+  `ldp backfill events/app_events.json --from 2026-08-01 --to 2026-08-08` loads the days that are missing and skips
+  the rest.
+- **The table is partitioned by the day of the event.** With `day(event_ts)`, an event of 1 August that is in the file of
+  2 August is written to the partition of 1 August, and a query for one day reads the files of that day and no others.
+- **Duplicates are kept.** The table is a log of what arrived. An app that retries sends some events twice with the same
+  `event_id`, so a `unique` check on it would fail. A query over the table leaves the copies out with
+  `count(DISTINCT event_id)`, as the restaurant example below does.
+- **A new property is a new column.** A key that the table does not have yet is added by schema evolution, and the rows
+  from before it have a null there.
+
+The restaurant example generates a week of these events, and
+[its README](examples/restaurant/README.md#the-app-events) loads three days of them.
 
 ### Table contracts
 

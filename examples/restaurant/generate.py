@@ -18,6 +18,14 @@ The orders arrive the way a restaurant system exports them, in dated batches:
 | five days of the monitoring story | a normal day of 8 orders, a short day of 3, a day with a new ``discount`` |
 |  | column, a day whose amounts are a tenth of what they should be, and a fresh normal day |
 
+The app that the guests order with sends events too, which the example lands as JSON Lines, one file for each day from
+1 to 7 August (``events_2026-08-01.jsonl`` and on, see :meth:`Dataset.app_events`). Each order of those days is a short
+session that ends in an ``order_placed`` event with the order's id and total, and other guests browse and leave at an
+earlier step. Three messages a day go out, and some guests reply. The files arrive the way a collector delivers them,
+with a few events sent twice, and a few that reach the collector the next morning, after the day's file was closed, so
+that a day's file holds events of the day before. The events are not part of the batches and the drops. Write them with
+``--events``.
+
 The days of the monitoring story are not the days of the dataset. The dataset has between 1 and 7 orders a day, which is
 too uneven for a monitor to tell a short day from a quiet one, so each of these days repeats the same 8 orders, the
 first 8 of the first week of August, under new ids and on a new date. A day is then the same size every time, and the
@@ -38,6 +46,7 @@ export from a restaurant system often is, and everything else as CSV. Run it on 
 import argparse
 import csv
 import datetime as dt
+import json
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +68,33 @@ DISCOUNT_COLUMN = "discount"
 """The column that the restaurant system starts to export on the day with a new column."""
 DELIVERY_DISCOUNT = 0.1
 """The discount of an order that was delivered. An order that was not has none."""
+EVENT_DAYS = DROP_DAYS
+"""The days that have a file of app events: the first week of August, as the drops have."""
+PLATFORMS = (("ios", 0.55), ("android", 0.45))
+EVENT_COLUMNS = ("event_id", "event_ts", "received_at", "event_type", "user_id", "platform", "restaurant_id",
+                 "menu_item_id", "quantity", "order_id", "total_amount", "message_id")
+"""Every key an event can have. A line of an events file has the keys that its kind of event needs and leaves out the
+others. ``event_ts`` is when the event happened in the app, and ``received_at`` is when the collector got it."""
+FUNNEL = ("app_open", "menu_view", "add_to_cart", "checkout_start", "order_placed")
+"""The steps of an order, in the order that they happen."""
+SESSION_DEPTH = (("app_open", 0.4), ("menu_view", 0.3), ("add_to_cart", 0.2), ("checkout_start", 0.1))
+"""How far a browsing session goes, which is the step that its last event is."""
+BROWSING_SESSIONS = (22, 12)
+"""A day has 22 browsing sessions and, by chance, up to 11 more, that do not end in an order."""
+SESSION_GAP = dt.timedelta(minutes=45)
+"""A browsing session starts at least this far from the other sessions of its guest on the same day."""
+CAMPAIGNS = (dt.time(11, 0), dt.time(17, 30), dt.time(22, 30))
+"""When a message goes out to a group of guests: three times a day, with up to 20 minutes of delay."""
+MESSAGE_AUDIENCE = (15, 10)
+"""A message goes to 15 guests and, by chance, up to 9 more."""
+REPLY_RATE = 0.3
+"""The share of the messages that a guest replies to."""
+LATE_RATE = 0.03
+"""The share of the events that reach the collector the next morning, between 01:00 and 09:00."""
+RETRY_RATE = 0.02
+"""The share of the events that the app sends twice, a few seconds apart, because it got no answer."""
+RESENT_RATE = 0.005
+"""The share of the events that are sent once more the next morning."""
 
 RESTAURANTS = (
     ("R01", "Dosa Corner", "Bengaluru", "South Indian", dt.datetime(2023, 6, 1, 9, 0)),
@@ -207,6 +243,125 @@ class Dataset:
                       for line in lines_of[order["order_id"]]]
         return rows, lines
 
+    def app_events(self) -> list[dict]:
+        """The app events of the first week of August, as the collector received them, oldest first.
+
+        Each order of a day is a session of five or more events that ends in ``order_placed`` with the order's id,
+        restaurant and total, so the events and the orders agree. The guests who do not order browse: they open the
+        app, and some of them go on to view a menu, add dishes to the cart and start a checkout. Three messages a day
+        go out to a group of guests (``message_received``), and about 3 in 10 are answered (``message_replied``,
+        with the same ``message_id``), up to a few hours later, so a reply to a late message can be on the next day.
+
+        Every event has ``event_id``, ``event_ts`` and ``received_at``, and ``event_type``, ``user_id`` and
+        ``platform``. Some of the others, such as ``order_id``, are ``None``, which a file leaves out. The delivery is
+        not clean. About 2 events in 100 are sent twice, with the same ``event_id`` and a later ``received_at``, and
+        about 3 in 100 reach the collector between 01:00 and 09:00 the next day, so that they are in the file of the
+        day after they happened. Some are sent again the next morning as well. What arrives after 7 August has no
+        file and is not here.
+
+        A browsing session starts at least 45 minutes from the other sessions of its guest on the same day, and a
+        session lasts under 6 minutes, so a gap of 30 minutes tells a browsing session from the one before it.
+
+        Returns:
+            The events as dicts with every key of :data:`EVENT_COLUMNS`, in the order that the collector received
+            them, which is by ``received_at``.
+        """
+        platforms = {}
+        for customer in self.customers:
+            platforms[customer["customer_id"]] = _weighted(
+                random.Random(f"{self.seed}:platform:{customer['customer_id']}"), PLATFORMS)
+        lines_of: dict[str, list[dict]] = {}
+        for line in self.order_lines:
+            lines_of.setdefault(line["order_id"], []).append(line)
+        received = []
+        for day in EVENT_DAYS:
+            received += self._deliver(day, self._events_of(day, platforms, lines_of))
+        arrived = [event for event in received if event["received_at"].date() in EVENT_DAYS]
+        return sorted(arrived, key=lambda event: event["received_at"])
+
+    def _events_of(self, day: dt.date, platforms: dict[str, str], lines_of: dict[str, list[dict]]) -> list[dict]:
+        """What happens in the app on ``day``: the sessions of the orders, the browsing sessions and the messages."""
+        rng = random.Random(f"{self.seed}:events:{day.isoformat()}")
+        events: list[dict] = []
+        starts: dict[str, list[dt.datetime]] = {}
+
+        def add(user: str, when: dt.datetime, kind: str, **fields) -> None:
+            events.append({"user_id": user, "event_ts": when, "event_type": kind, "platform": platforms[user],
+                           **fields})
+
+        for order in sorted((order for order in self.orders if order["order_ts"].date() == day),
+                            key=lambda order: order["order_id"]):
+            user, restaurant = order["customer_id"], {"restaurant_id": order["restaurant_id"]}
+            add(user, order["order_ts"], "order_placed", **restaurant, order_id=order["order_id"],
+                total_amount=float(order["total_amount"]))
+            when = _shift(rng, order["order_ts"], -60, -20)
+            add(user, when, "checkout_start", **restaurant)
+            for line in reversed(lines_of[order["order_id"]]):
+                when = _shift(rng, when, -50, -15)
+                add(user, when, "add_to_cart", **restaurant, menu_item_id=line["menu_item_id"],
+                    quantity=line["quantity"])
+            when = _shift(rng, when, -45, -15)
+            add(user, when, "menu_view", **restaurant)
+            when = _shift(rng, when, -20, -5)
+            add(user, when, "app_open")
+            starts.setdefault(user, []).append(when)
+
+        for _ in range(BROWSING_SESSIONS[0] + int(rng.random() * BROWSING_SESSIONS[1])):
+            user = _pick(rng, self.customers)["customer_id"]
+            start = _shift(rng, dt.datetime.combine(day, dt.time(9 + int(rng.random() * 13), int(rng.random() * 60),
+                                                                 int(rng.random() * 60))), 0, 1)
+            if any(abs(start - other) < SESSION_GAP for other in starts.get(user, ())):
+                continue
+            starts.setdefault(user, []).append(start)
+            depth = _weighted(rng, SESSION_DEPTH)
+            restaurant = _pick(rng, self.restaurants)["restaurant_id"]
+            add(user, start, "app_open")
+            when = start
+            if depth != "app_open":
+                when = _shift(rng, when, 10, 40)
+                add(user, when, "menu_view", restaurant_id=restaurant)
+            if depth in ("add_to_cart", "checkout_start"):
+                items = [item for item in self.menu_items if item["restaurant_id"] == restaurant]
+                for _ in range(1 + int(rng.random() * 3)):
+                    item = items.pop(int(rng.random() * len(items)))
+                    when = _shift(rng, when, 10, 40)
+                    add(user, when, "add_to_cart", restaurant_id=restaurant, menu_item_id=item["menu_item_id"],
+                        quantity=1 + int(rng.random() * 3))
+            if depth == "checkout_start":
+                add(user, _shift(rng, when, 15, 45), "checkout_start", restaurant_id=restaurant)
+
+        number = 0
+        for at in CAMPAIGNS:
+            sent = dt.datetime.combine(day, at) + dt.timedelta(minutes=int(rng.random() * 20))
+            size = MESSAGE_AUDIENCE[0] + int(rng.random() * MESSAGE_AUDIENCE[1])
+            for customer in sorted(self.customers, key=lambda _: rng.random())[:size]:
+                number += 1
+                user, message = customer["customer_id"], f"MSG{day:%m%d}{number:03d}"
+                got = _shift(rng, sent, 1, 90)
+                add(user, got, "message_received", message_id=message)
+                answer, wait = rng.random(), rng.random()
+                if answer < REPLY_RATE:
+                    add(user, _moved(got, 20 + 10800 * wait * wait), "message_replied", message_id=message)
+        return events
+
+    def _deliver(self, day: dt.date, events: list[dict]) -> list[dict]:
+        """Number the events of ``day`` and say when the collector gets them, and how often."""
+        rng = random.Random(f"{self.seed}:delivery:{day.isoformat()}")
+        next_morning = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(1))
+        delivered = []
+        in_time_order = sorted(events, key=lambda event: (event["event_ts"], event["user_id"], event["event_type"]))
+        for number, event in enumerate(in_time_order, start=1):
+            late, latency, retry, pause, resend, wait = (rng.random() for _ in range(6))
+            event = {**dict.fromkeys(EVENT_COLUMNS), **event, "event_id": f"E{day:%m%d}-{number:04d}"}
+            got = (_moved(next_morning, 8 * 3600 * latency) if late < LATE_RATE
+                   else _moved(event["event_ts"], 0.2 + 4.8 * latency))
+            delivered.append({**event, "received_at": got})
+            if retry < RETRY_RATE:
+                delivered.append({**event, "received_at": _moved(got, 1 + 29 * pause)})
+            if resend < RESENT_RATE:
+                delivered.append({**event, "received_at": _moved(next_morning, 8 * 3600 * wait)})
+        return delivered
+
     def faulty_week(self) -> tuple[list[dict], list["Fault"]]:
         """The orders of :meth:`week_orders` as a restaurant system sends them on a bad day, and what is wrong.
 
@@ -227,6 +382,20 @@ class Dataset:
                   Fault("duplicated_order", repeated["order_id"], "the order is in the file twice")]
         orders.insert(8, dict(repeated))
         return orders, faults
+
+
+def _moved(start: dt.datetime, seconds: float) -> dt.datetime:
+    """``start`` moved by ``seconds``, cut to whole milliseconds, which is what a client sends.
+
+    The arithmetic is plain float and integer arithmetic, so the same seed gives the same time on every machine.
+    """
+    moved = start + dt.timedelta(seconds=seconds)
+    return moved.replace(microsecond=moved.microsecond // 1000 * 1000)
+
+
+def _shift(rng: random.Random, start: dt.datetime, low: float, high: float) -> dt.datetime:
+    """``start`` moved by a random number of seconds from ``low`` to ``high``."""
+    return _moved(start, low + (high - low) * rng.random())
 
 
 def _pick(rng: random.Random, items: tuple | list):
@@ -577,6 +746,46 @@ def write_monitoring_days(folder: str | Path, dataset: Dataset) -> list[Path]:
     return written
 
 
+def _stamp_ms(value: dt.datetime) -> str:
+    """A time as a client sends it, in UTC with milliseconds, such as ``2026-08-01T10:00:00.250Z``."""
+    return f"{value:%Y-%m-%dT%H:%M:%S}.{value.microsecond // 1000:03d}Z"
+
+
+def write_events(folder: str | Path, dataset: Dataset, day: str | dt.date) -> Path:
+    """Write the app events that the collector received on ``day``, as ``events_<day>.jsonl``.
+
+    The file is JSON Lines, an object on each line with the keys that its kind of event has, and times in UTC with
+    milliseconds. It holds what arrived on that day, and not what happened on it, so it has the late events of the day
+    before, and the events that were sent twice. See :meth:`Dataset.app_events`.
+
+    Args:
+        folder: Where the file goes.
+        dataset: What :func:`generate` returned.
+        day: A day from ``2026-08-01`` to ``2026-08-07``, as a date or as ``YYYY-MM-DD``.
+
+    Raises:
+        ValueError: If ``day`` is not one of the days that have a file of events.
+    """
+    name = day if isinstance(day, str) else day.isoformat()
+    if name not in {event_day.isoformat() for event_day in EVENT_DAYS}:
+        raise ValueError(f"unknown events day {name!r}; the days are {[day.isoformat() for day in EVENT_DAYS]}")
+    path = Path(folder) / f"events_{name}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        for event in dataset.app_events():
+            if event["received_at"].date().isoformat() != name:
+                continue
+            record = {column: _stamp_ms(event[column]) if isinstance(event[column], dt.datetime) else event[column]
+                      for column in EVENT_COLUMNS if event[column] is not None}
+            handle.write(json.dumps(record) + "\n")
+    return path
+
+
+def write_event_days(folder: str | Path, dataset: Dataset) -> list[Path]:
+    """Write the file of events of every day of :data:`EVENT_DAYS`, in the order that the days come."""
+    return [write_events(folder, dataset, day) for day in EVENT_DAYS]
+
+
 def write_all(folder: str | Path, dataset: Dataset) -> list[Path]:
     """Write the static tables, the two batches, and the drop of each day.
 
@@ -596,11 +805,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Write the synthetic restaurant chain's tables and order batches.")
     parser.add_argument("--out", required=True, help="the folder for the files")
     parser.add_argument("--seed", type=int, default=SEED, help=f"random seed (default {SEED})")
+    parser.add_argument("--events", action="store_true",
+                        help="write the app events, a file of JSON Lines for each day from 1 to 7 August, and not the "
+                             "batches and the drops")
     parser.add_argument("--monitoring", action="store_true",
                         help="write the four small tables and the days of the monitoring story, and not the batches "
                              "and the drops. The restaurants are an Excel workbook, as in the other layers")
     args = parser.parse_args(argv)
     dataset = generate(args.seed)
+    if args.events:
+        written = write_event_days(args.out, dataset)
+        events = dataset.app_events()
+        print(f"Wrote {len(written)} files to {args.out}: {len(events)} app events of "
+              f"{len({event['event_id'] for event in events})} different ids, one file for each day that they arrived")
+        return 0
     if args.monitoring:
         written = [*write_static(args.out, dataset), *write_monitoring_days(args.out, dataset)]
         print(f"Wrote {len(written)} files to {args.out}: the four small tables and {len(MONITORING_DAYS)} days of "

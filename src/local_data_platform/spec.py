@@ -60,7 +60,7 @@ RESERVED_KINDS = {"Profiles": "0.2.0"}
 """Kinds that later milestones register through :func:`register_kind`, and the version that does."""
 
 TOP_LEVEL_KEYS = ("apiVersion", "kind", "identifier", "who", "what", "where", "when", "how", "metadata")
-FORMATS = ("CSV", "PARQUET", "JSON", "ICEBERG", "DUCKDB", "XLSX")
+FORMATS = ("CSV", "PARQUET", "JSON", "ICEBERG", "DUCKDB", "XLSX", "JSONL")
 WRITE_MODES = ("append", "overwrite", "upsert")
 ON_FAILURE = ("fail", "warn")
 HASH_EXCLUDED_METADATA = ("observability", "schedule", "retries", "docs", "lineage", "sla")
@@ -656,6 +656,10 @@ def json_schema() -> dict[str, Any]:
                     "header_row": {"type": "integer", "minimum": 1,
                                    "description": "XLSX source: the row that holds the column names, counted "
                                                   "from 1. Rows above it are skipped."},
+                    "columns": {"type": "object", "minProperties": 1, "additionalProperties": non_empty,
+                                "description": "JSONL source: column name to type, such as {\"event_ts\": "
+                                               "\"timestamp[ms]\"}. A declared column is in the table even when a "
+                                               "file has no line with it, and has the same type in every file."},
                 },
                 "allOf": [
                     {"if": {"properties": {"format": {"enum": ["ICEBERG", "iceberg"]}}, "required": ["format"]},
@@ -700,8 +704,8 @@ def json_schema() -> dict[str, Any]:
             "target": {
                 "allOf": [{"$ref": "#/$defs/block"}],
                 "properties": {
-                    "format": {"not": {"enum": ["DUCKDB", "duckdb", "XLSX", "xlsx"]},
-                               "description": "A DUCKDB or XLSX block is a source only."},
+                    "format": {"not": {"enum": ["DUCKDB", "duckdb", "XLSX", "xlsx", "JSONL", "jsonl"]},
+                               "description": "A DUCKDB, XLSX or JSONL block is a source only."},
                     "write_mode": {"type": "string", "enum": list(WRITE_MODES)},
                     "join_cols": {"oneOf": [non_empty, {"type": "array", "items": non_empty, "minItems": 1}]},
                     "partition_by": {"type": "array", "items": {"$ref": "#/$defs/partitionField"}},
@@ -876,6 +880,8 @@ def _check_block(problems: _Problems, block: Any, section: str) -> None:
         _check_duckdb_block(problems, block, section, where)
     if fmt == "XLSX":
         _check_xlsx_block(problems, block, section, where)
+    if fmt == "JSONL":
+        _check_jsonl_block(problems, block, section, where)
     if fmt == "JSON" and str(block.get("engine", "")).strip().upper() == "BIGQUERY":
         credentials = block.get("credentials")
         if credentials is not None:
@@ -974,6 +980,15 @@ def _check_xlsx_block(problems: _Problems, block: Mapping[str, Any], section: st
     if header_row is not None and (not isinstance(header_row, int) or isinstance(header_row, bool)
                                    or header_row < 1):
         problems.add(f"{where}.header_row", f"must be a whole number from 1, got {header_row!r}")
+
+
+def _check_jsonl_block(problems: _Problems, block: Mapping[str, Any], section: str, where: str) -> None:
+    from local_data_platform.format.jsonl import column_problems
+
+    if section == "target":
+        problems.add(f"{where}.format", "JSONL is a source format only; write to ICEBERG instead")
+    for suffix, message in column_problems(block.get("columns")):
+        problems.add(f"{where}.columns{suffix}", message)
 
 
 def _check_iceberg_target(problems: _Problems, block: Mapping[str, Any], where: str) -> None:

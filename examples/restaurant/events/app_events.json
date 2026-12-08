@@ -1,0 +1,57 @@
+{
+  "identifier": "app_events",
+  "who": "customer insights",
+  "what": "the app events that the collector received on one day, added to the raw app events",
+  "where": "landing/events/events_<day>.jsonl",
+  "when": "daily",
+  "how": "one window a day, append, duplicates kept",
+  "metadata": {
+    "window": {"size": "day"},
+    "source": {
+      "name": "app_events",
+      "format": "JSONL",
+      "path": "../landing/events/events_{window_start:%Y-%m-%d}.jsonl",
+      "columns": {
+        "event_id": "string",
+        "event_ts": "timestamp[ms]",
+        "received_at": "timestamp[ms]",
+        "event_type": "string",
+        "user_id": "string",
+        "platform": "string",
+        "restaurant_id": "string",
+        "menu_item_id": "string",
+        "quantity": "int64",
+        "order_id": "string",
+        "total_amount": "double",
+        "message_id": "string"
+      }
+    },
+    "target": {
+      "name": "app_events",
+      "format": "ICEBERG",
+      "catalog": {
+        "identifier": "raw",
+        "warehouse_path": "../warehouse"
+      },
+      "write_mode": "append",
+      "partition_by": [
+        {"column": "event_ts", "transform": "day"}
+      ]
+    },
+    "quality": {
+      "on_failure": "fail",
+      "checks": [
+        {"check": "row_count", "min": 1},
+        {"check": "not_null", "columns": ["event_id", "event_ts", "received_at", "event_type", "user_id", "platform"]},
+        {"check": "accepted_values", "column": "platform", "values": ["ios", "android"]},
+        {"check": "range", "column": "quantity", "min": 1},
+        {"check": "range", "column": "total_amount", "min": 0},
+        {"check": "freshness", "column": "event_ts", "max_age_hours": 6},
+        {"check": "schema", "columns": {
+          "event_id": "string", "event_ts": "timestamp[ms]", "received_at": "timestamp[ms]", "event_type": "string",
+          "user_id": "string", "platform": "string", "quantity": "int64", "total_amount": "double"}}
+      ]
+    },
+    "observability": {"sinks": ["jsonl"]}
+  }
+}

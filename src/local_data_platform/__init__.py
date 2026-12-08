@@ -27,6 +27,7 @@ class SupportedFormat(Enum):
     JSON = "JSON"
     DUCKDB = "DUCKDB"
     XLSX = "XLSX"
+    JSONL = "JSONL"
 
 
 class SupportedEngine(Enum):

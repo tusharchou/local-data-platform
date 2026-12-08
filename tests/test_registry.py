@@ -25,6 +25,7 @@ from local_data_platform.pipeline.builtin import (
     ExcelToIceberg,
     IcebergToCSV,
     IcebergToParquet,
+    JSONLToIceberg,
     ParquetToIceberg,
 )
 from local_data_platform.pipeline.registry import (
@@ -49,6 +50,7 @@ BUILTIN_ROUTES = {
     Route("DUCKDB", "ICEBERG"): DuckDBToIceberg,
     Route("XLSX", "CSV"): ExcelToCSV,
     Route("XLSX", "ICEBERG"): ExcelToIceberg,
+    Route("JSONL", "ICEBERG"): JSONLToIceberg,
 }
 
 
