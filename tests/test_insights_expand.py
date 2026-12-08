@@ -527,6 +527,11 @@ def test_the_json_schema_lists_the_templates_that_are_registered_now(pairs):
     assert {"activity", "pairs"} <= set(schema["$defs"]["insight"]["properties"]["template"]["enum"])
 
 
+def test_the_json_schema_says_that_a_parameter_may_be_a_list_of_strings():
+    params = json_schema()["$defs"]["insight"]["properties"]["params"]
+    assert params["type"] == "object" and "some parameters are a list of different strings" in params["description"]
+
+
 # --------------------------------------------------------------------------- the hash
 
 

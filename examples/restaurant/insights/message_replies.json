@@ -1,0 +1,26 @@
+{
+  "identifier": "message_replies",
+  "who": "customer insights",
+  "what": "how many of the messages that the restaurants sent to guests were answered within a day, and how fast, for each day",
+  "metadata": {
+    "insight": {
+      "template": "reply_rate",
+      "inputs": {"events": "../events/app_events.json"},
+      "params": {
+        "message": "message_id",
+        "time": "event_ts",
+        "event_type": "event_type",
+        "message_type": "message_received",
+        "reply_type": "message_replied",
+        "within_minutes": 1440,
+        "grain": "day"
+      }
+    },
+    "docs": {"owner": "customer insights"},
+    "target": {
+      "name": "message_replies",
+      "format": "ICEBERG",
+      "catalog": {"identifier": "gold", "warehouse_path": "../warehouse"}
+    }
+  }
+}

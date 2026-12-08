@@ -172,7 +172,7 @@ The app that the guests order with sends events too, and a collector lands them 
 that they arrived. `generate.py --events` writes the files of 1 to 7 August, 1179 events of 1155 different ids. Each of
 the 30 orders of those days is a session that ends in an `order_placed` event with the order's id and total. 186 other
 sessions are guests who browse and stop at an earlier step, and three messages a day go out to some of the guests, 413
-in all, of which 136 are answered. The delivery is not clean. 24 events were sent twice with the same `event_id`, and 37
+in all, and 136 replies come back. The delivery is not clean. 24 events were sent twice with the same `event_id`, and 37
 of the 1179 lines reached the collector after midnight, so the file of a day holds events of the day before.
 
 ```bash
@@ -233,6 +233,58 @@ below 1, an event with no id and an empty file each fail a check of their own, a
 `tests/test_app_events.py` works the numbers of this section out again in plain Python from the generator's events, and
 `tests/test_jsonl_source.py` tests the source. `run.py` does not copy the events into the work folder, so the layers of
 the walkthrough are as they were.
+
+### The sessions, the funnel and the replies as insights
+
+`insights/app_sessions.json`, `insights/app_funnel.json` and `insights/message_replies.json` run the `sessions`, `funnel`
+and `reply_rate` templates of the insights (0.1.7) over the app events, with `user_id` as the entity, `event_ts` as the
+time and `event_type` as the kind of event. The first counts the sessions of each day, over the five kinds of event that
+the app sends. The second counts the sessions that reached each step from `app_open` to `order_placed`, for the month.
+The third counts the messages that were answered within a day, for each day. A session ends after 30 minutes without an
+event. The generator keeps a browsing session under 6 minutes long and 45 minutes from the next one of its guest, so 30
+minutes tell the sessions apart. The configs read the table of `events/app_events.json`, so it has to hold all seven
+days. After the commands of [the app events](#the-app-events), the backfill loads the four days that are missing and
+skips the three that are there.
+
+```bash
+ldp backfill ldp_demo/restaurant/events/app_events.json --from 2026-08-01 --to 2026-08-08
+mkdir -p ldp_demo/restaurant/insights
+cp examples/restaurant/insights/*.json ldp_demo/restaurant/insights/
+ldp run ldp_demo/restaurant/insights/app_sessions.json
+ldp run ldp_demo/restaurant/insights/app_funnel.json
+ldp run ldp_demo/restaurant/insights/message_replies.json
+ldp query ldp_demo/restaurant/insights/app_funnel.json "SELECT step, step_name, sessions, entities, round(from_previous, 3) AS from_previous, round(from_first, 3) AS from_first FROM app_funnel ORDER BY step"
+```
+
+```
+step  step_name       sessions  entities  from_previous  from_first
+----  --------------  --------  --------  -------------  ----------
+   1  app_open             214       117              1           1
+   2  menu_view            131        86          0.612       0.612
+   3  add_to_cart           78        52          0.595       0.364
+   4  checkout_start        43        30          0.551       0.201
+   5  order_placed          29        17          0.674       0.136
+(5 rows)
+```
+
+The three runs pass 10, 8 and 7 checks before they write 7, 5 and 7 rows. The seven days hold 216 sessions of 606 events,
+from 26 to 36 sessions a day, and 84 of the sessions are one event long. The funnel says that 131 of the 214 sessions
+that opened the app went on to a menu, 78 to a cart, 43 to a checkout and 29 to an order, which is 13.6 percent of them.
+The table of sessions has 216 and the funnel starts from 214, because a line that reaches the collector after 7 August
+has no file, and six sessions of that day lost one. Two lost their `app_open`, so they are not in the funnel, which
+counts only the sessions that have an event of its first step. Two lost an event in the middle, so they stop at the step
+before it. The last two lost one of several `add_to_cart` events, which changes no row of the funnel. With every line the
+funnel would be 216, 134, 80, 45 and 30.
+
+Of the 413 messages in the table, 135 were answered within a day, which is 32.7 percent, from 22.4 percent on 3 August to
+44.4 percent on 6 August. The files hold replies to 136 messages, but one of those messages was sent on 7 August and its
+line reached the collector on the 8th, so that reply has no message in the table and no row counts it. 7 August is the
+latest day of the data, so its `complete` is false in the sessions and in the replies, and so is the month of the funnel,
+because later events can still change them.
+
+`tests/test_insights_events.py` works the rows of all three out again in plain Python, from the generator's events and
+from events that it makes up, and runs these configs on the generated events with no dbt. `run.py` does not copy the
+insights into the work folder, so the layers of the walkthrough are as they were.
 
 ## The tables
 
@@ -562,7 +614,8 @@ morning. The [dashboard guide](../../docs/dashboard.md) describes the live page,
 | `dbt/` | The dbt project: `dbt_project.yml`, `profiles.yml`, `ldp_dbt.json`, the models, `schema.yml` and a singular test |
 | `workflows/` | The daily workflow, `daily_orders.json`, and the two windowed configs it runs, `orders.json` and `order_lines.json`. They read the files of `drops/` |
 | `reports/` | The two report files of the bi layer, `daily_sales.json` and `weekly_review.json`, which `run.py` copies into the work folder |
-| `insights/` | The two insight configs, `churn_rate.json` and `cohort_retention.json`, which read `config/orders.json`. `run.py` does not copy them |
+| `events/` | The config of the app events, `app_events.json`, which loads the files of `landing/events` into `raw.app_events`. `run.py` does not copy it |
+| `insights/` | The five insight configs. `churn_rate.json` and `cohort_retention.json` read `config/orders.json`, and `app_sessions.json`, `app_funnel.json` and `message_replies.json` read `events/app_events.json`. `run.py` does not copy them |
 | `run.py` | The narrated walkthrough |
 | `webhook_stub.py` | A stub of a Slack webhook on 127.0.0.1 for the bi layer. It can also run on its own |
 | `airflow_dag.py` | A one-task Airflow 3 DAG that loads the daily drops, one data interval at a time. [The Airflow guide](../../docs/airflow.md) runs it |
@@ -583,6 +636,7 @@ runs it) and checks the numbers above, a batch with a duplicate order, `ldp dbt 
 gate, the release and the metrics against numbers that it works out in plain Python from the generated data.
 `tests/test_insights_cohorts.py` runs the two insights on the generated orders with no dbt, and
 `tests/test_restaurant_insights.py` compares them with the model and the metric with dbt.
+`tests/test_insights_events.py` runs the three insights over the app events on the generated events with no dbt.
 `tests/test_restaurant_monitoring.py` runs the monitoring layer offline, without dbt in every job and with dbt in the `dbt`
 job, and checks every alert it sends, and `tests/test_docs_monitoring.py` runs every command of the monitoring guide.
 `tests/test_restaurant_bi.py` runs the bi layer with dbt, and checks the figures of 31 July against numbers that it works

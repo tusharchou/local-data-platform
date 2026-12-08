@@ -1,0 +1,26 @@
+{
+  "identifier": "app_sessions",
+  "who": "customer insights",
+  "what": "how many sessions guests had in the app, how long they lasted and how many events they held, for each day",
+  "metadata": {
+    "insight": {
+      "template": "sessions",
+      "inputs": {"events": "../events/app_events.json"},
+      "params": {
+        "entity": "user_id",
+        "time": "event_ts",
+        "event_id": "event_id",
+        "event_type": "event_type",
+        "types": ["app_open", "menu_view", "add_to_cart", "checkout_start", "order_placed"],
+        "gap_minutes": 30,
+        "grain": "day"
+      }
+    },
+    "docs": {"owner": "customer insights"},
+    "target": {
+      "name": "app_sessions",
+      "format": "ICEBERG",
+      "catalog": {"identifier": "gold", "warehouse_path": "../warehouse"}
+    }
+  }
+}
