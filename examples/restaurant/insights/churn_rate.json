@@ -1,0 +1,18 @@
+{
+  "identifier": "churn_rate",
+  "who": "customer insights",
+  "what": "how many of the guests who ordered in one month did not order in the next, for each month between the first and the latest month with an order",
+  "metadata": {
+    "insight": {
+      "template": "churn",
+      "inputs": {"events": "../config/orders.json"},
+      "params": {"entity": "customer_id", "time": "order_ts", "grain": "month"}
+    },
+    "docs": {"owner": "customer insights"},
+    "target": {
+      "name": "churn_rate",
+      "format": "ICEBERG",
+      "catalog": {"identifier": "gold", "warehouse_path": "../warehouse"}
+    }
+  }
+}

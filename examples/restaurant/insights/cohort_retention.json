@@ -1,0 +1,18 @@
+{
+  "identifier": "cohort_retention",
+  "who": "customer insights",
+  "what": "how many of the guests who first ordered in a month ordered again, month after month",
+  "metadata": {
+    "insight": {
+      "template": "retention",
+      "inputs": {"events": "../config/orders.json"},
+      "params": {"entity": "customer_id", "time": "order_ts", "grain": "month"}
+    },
+    "docs": {"owner": "customer insights"},
+    "target": {
+      "name": "cohort_retention",
+      "format": "ICEBERG",
+      "catalog": {"identifier": "gold", "warehouse_path": "../warehouse"}
+    }
+  }
+}

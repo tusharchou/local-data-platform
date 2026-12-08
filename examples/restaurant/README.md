@@ -117,6 +117,40 @@ A month that has no churn rate, such as June of the example of issue #47, prints
 checks that the metrics give the same value as the model for every month, for this data and for the example of issue #47,
 and `tests/test_metrics.py` runs the same file over the five rows of that example without dbt.
 
+### The churn and the cohorts as insights
+
+`insights/churn_rate.json` and `insights/cohort_retention.json` run the `churn` and `retention` templates of the
+insights (0.1.7) over the raw orders, with `customer_id` as the entity and `order_ts` as the time. They follow the rule
+above, so for every month that the churn insight has a row for, it gives the numbers of `churn_by_month` and of the
+`churn_rate` metric. It leaves out the latest month, which later orders can still change, so July is not in it. After
+the warehouse layer has run, copy the two configs into the work folder and run them there. `ldp insights render` prints
+the SQL first, and `ldp query` reads a table by the name of its target.
+
+```bash
+cp -r examples/restaurant/insights ldp_demo/restaurant/insights
+ldp insights render ldp_demo/restaurant/insights/churn_rate.json
+ldp run ldp_demo/restaurant/insights/churn_rate.json
+ldp run ldp_demo/restaurant/insights/cohort_retention.json
+ldp query ldp_demo/restaurant/insights/churn_rate.json "SELECT * FROM churn_rate ORDER BY period"
+```
+
+```
+period      entities_at_start  churned  churn_rate  active_entities
+----------  -----------------  -------  ----------  ---------------
+2026-02-01                 68       16    0.235294               68
+2026-03-01                 68       24    0.352941               71
+2026-04-01                 71       24    0.338028               75
+2026-05-01                 75       23    0.306667               74
+2026-06-01                 74       16    0.216216               80
+(5 rows)
+```
+
+`cohort_retention` has 21 rows. The 68 customers whose first order was in January ordered again in February for 52 of them
+(76.5 percent) and in June for 37 of them (54.4 percent). `tests/test_insights_cohorts.py` works the rows out again in
+plain Python from the generator's orders, after batch 1 and after batch 2, and `tests/test_restaurant_insights.py` compares
+them with `churn_by_month` and with the metric, with dbt. `run.py` does not copy the insights into the work folder, so
+the layers of the walkthrough are as they were.
+
 ## Late orders, and how `fct_orders` loads
 
 Batch 2 holds July's orders and five orders that were placed at the end of June and only reached the lake in July,
@@ -458,6 +492,7 @@ morning. The [dashboard guide](../../docs/dashboard.md) describes the live page,
 | `dbt/` | The dbt project: `dbt_project.yml`, `profiles.yml`, `ldp_dbt.json`, the models, `schema.yml` and a singular test |
 | `workflows/` | The daily workflow, `daily_orders.json`, and the two windowed configs it runs, `orders.json` and `order_lines.json`. They read the files of `drops/` |
 | `reports/` | The two report files of the bi layer, `daily_sales.json` and `weekly_review.json`, which `run.py` copies into the work folder |
+| `insights/` | The two insight configs, `churn_rate.json` and `cohort_retention.json`, which read `config/orders.json`. `run.py` does not copy them |
 | `run.py` | The narrated walkthrough |
 | `webhook_stub.py` | A stub of a Slack webhook on 127.0.0.1 for the bi layer. It can also run on its own |
 | `airflow_dag.py` | A one-task Airflow 3 DAG that loads the daily drops, one data interval at a time. [The Airflow guide](../../docs/airflow.md) runs it |
@@ -476,6 +511,8 @@ runs it) and checks the numbers above, a batch with a duplicate order, `ldp dbt 
 `dbt` job, and `tests/test_docs_orchestration.py` runs every command of the orchestration guide.
 `tests/test_restaurant_gold.py` runs the gold layer with dbt, and checks the blocked batch, the row counts, every gold
 gate, the release and the metrics against numbers that it works out in plain Python from the generated data.
+`tests/test_insights_cohorts.py` runs the two insights on the generated orders with no dbt, and
+`tests/test_restaurant_insights.py` compares them with the model and the metric with dbt.
 `tests/test_restaurant_monitoring.py` runs the monitoring layer offline, without dbt in every job and with dbt in the `dbt`
 job, and checks every alert it sends, and `tests/test_docs_monitoring.py` runs every command of the monitoring guide.
 `tests/test_restaurant_bi.py` runs the bi layer with dbt, and checks the figures of 31 July against numbers that it works
