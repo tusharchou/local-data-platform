@@ -151,6 +151,46 @@ plain Python from the generator's orders, after batch 1 and after batch 2, and `
 them with `churn_by_month` and with the metric, with dbt. `run.py` does not copy the insights into the work folder, so
 the layers of the walkthrough are as they were.
 
+### The churn training set as an insight
+
+`insights/churn_training.json` runs the `churn_training` template over the same orders, with `customer_id` as the entity
+and `order_ts` as the time. For each month that the churn insight has a row for, it has a row for each customer that the
+churn insight counts at the start of the month, so it has 68, 68, 71, 75 and 74 rows for February to June, 356 in all,
+and 103 of them have `churned` 1, as the churn insight says. A row is a customer as of the first day of a month. Its
+features come from the orders before that day, `churned` says whether the customer did not order in the month that starts
+there, and `split` is `test` for 20 out of every 100 customers and `train` for the others. The split comes from the md5
+of the seed `ldp` and the customer id, so a customer is in the same split in every month and in every run, and a later
+batch of orders never moves one. With the insights in the work folder as above, run it and count the split.
+
+```bash
+ldp run ldp_demo/restaurant/insights/churn_training.json
+ldp query ldp_demo/restaurant/insights/churn_training.json "SELECT split, count(DISTINCT entity) AS customers, count(*) AS rows, sum(churned) AS churned FROM churn_training GROUP BY split ORDER BY split"
+```
+
+```
+split  customers  rows  churned
+-----  ---------  ----  -------
+test          27    79  25
+train         99   277  78
+(2 rows)
+```
+
+The 126 customers have 356 rows between them, because most of them are in more than one month. Each row of a customer
+has the same split, so no customer is in both. To keep the two splits as they are today, pin them. Running the insight
+again, with later orders, makes the table again, and a pinned version keeps loading the rows that it pinned.
+`ldp datasets export` writes a version to a file.
+
+```bash
+ldp datasets pin ldp_demo/restaurant/insights/churn_training.json churn_train --filter "split = 'train'"
+ldp datasets pin ldp_demo/restaurant/insights/churn_training.json churn_test --filter "split = 'test'"
+ldp datasets export churn_train churn_train.csv --format csv --warehouse ldp_demo/restaurant/warehouse
+```
+
+The first command pins 277 rows and the second 79. The file has a header and 277 lines, one for each row of the train
+split. `tests/test_insights_training.py` works the rows out again in plain Python from the generator's orders, with the
+split taken from `hashlib` and not from DuckDB, and `tests/test_restaurant_insights.py` compares the rows of each month
+with `churn_by_month`, with dbt.
+
 ## Late orders, and how `fct_orders` loads
 
 Batch 2 holds July's orders and five orders that were placed at the end of June and only reached the lake in July,
@@ -615,7 +655,7 @@ morning. The [dashboard guide](../../docs/dashboard.md) describes the live page,
 | `workflows/` | The daily workflow, `daily_orders.json`, and the two windowed configs it runs, `orders.json` and `order_lines.json`. They read the files of `drops/` |
 | `reports/` | The two report files of the bi layer, `daily_sales.json` and `weekly_review.json`, which `run.py` copies into the work folder |
 | `events/` | The config of the app events, `app_events.json`, which loads the files of `landing/events` into `raw.app_events`. `run.py` does not copy it |
-| `insights/` | The five insight configs. `churn_rate.json` and `cohort_retention.json` read `config/orders.json`, and `app_sessions.json`, `app_funnel.json` and `message_replies.json` read `events/app_events.json`. `run.py` does not copy them |
+| `insights/` | The six insight configs. `churn_rate.json`, `cohort_retention.json` and `churn_training.json` read `config/orders.json`, and `app_sessions.json`, `app_funnel.json` and `message_replies.json` read `events/app_events.json`. `run.py` does not copy them |
 | `run.py` | The narrated walkthrough |
 | `webhook_stub.py` | A stub of a Slack webhook on 127.0.0.1 for the bi layer. It can also run on its own |
 | `airflow_dag.py` | A one-task Airflow 3 DAG that loads the daily drops, one data interval at a time. [The Airflow guide](../../docs/airflow.md) runs it |
@@ -634,8 +674,9 @@ runs it) and checks the numbers above, a batch with a duplicate order, `ldp dbt 
 `dbt` job, and `tests/test_docs_orchestration.py` runs every command of the orchestration guide.
 `tests/test_restaurant_gold.py` runs the gold layer with dbt, and checks the blocked batch, the row counts, every gold
 gate, the release and the metrics against numbers that it works out in plain Python from the generated data.
-`tests/test_insights_cohorts.py` runs the two insights on the generated orders with no dbt, and
-`tests/test_restaurant_insights.py` compares them with the model and the metric with dbt.
+`tests/test_insights_cohorts.py` runs the two insights on the generated orders with no dbt,
+`tests/test_insights_training.py` does the same for the training set, and
+`tests/test_restaurant_insights.py` compares the three with the model and the metric with dbt.
 `tests/test_insights_events.py` runs the three insights over the app events on the generated events with no dbt.
 `tests/test_restaurant_monitoring.py` runs the monitoring layer offline, without dbt in every job and with dbt in the `dbt`
 job, and checks every alert it sends, and `tests/test_docs_monitoring.py` runs every command of the monitoring guide.

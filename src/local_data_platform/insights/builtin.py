@@ -5,14 +5,15 @@
 | ``activity`` | How many events were there, and how many entities were active, in each period? |
 | ``churn`` | How many of the entities that were active in one period were not active in the next? |
 | ``retention`` | How many of the entities that began in one period are still active, period after period? |
+| ``churn_training`` | What was known about each entity that was active in a period, and was it active in the next? |
 | ``sessions`` | How many sessions were there, how long were they and how many events did they hold, in each period? |
 | ``funnel`` | How many sessions reached each step of a list of events, in order, in each period? |
 | ``reply_rate`` | How many messages were answered within a time, and how fast, in each period? |
 
 The first three read the same table of events and take the same four parameters, so a config can swap one for another.
-The other three read a table of client events, which is one row for each event with its time, its kind and who it
-belongs to, such as the table that ``ldp events`` loads. Each takes the columns and the kinds of event that its
-question needs.
+``churn_training`` reads that table too, and takes the same four parameters and two more for the split. The last three
+read a table of client events, which is one row for each event with its time, its kind and who it belongs to, such as
+the table that ``ldp events`` loads. Each takes the columns and the kinds of event that its question needs.
 """
 
 from __future__ import annotations
@@ -88,7 +89,8 @@ WITH events_by_entity AS (
     SELECT
         CAST(date_trunc({grain}, {time}) AS DATE) AS period,
         {entity} AS entity,
-        count(*) AS events
+        count(*) AS events,
+        max(CAST({time} AS DATE)) AS last_day
     FROM {events}
     WHERE {time} IS NOT NULL AND {entity} IS NOT NULL
     GROUP BY 1, 2
@@ -121,9 +123,11 @@ periods AS (
 """
 """The start of the SQL of the templates that follow the entities from one period to the next.
 
-``active`` has a row for each entity and each period in which it is active, and ``periods`` has a row for every period
-from the first to the latest one with an event, so a period in which nothing happened is in it too. The latest period
-is in ``periods`` and the templates leave it out, because later events can still change it.
+``events_by_entity`` has a row for each entity and each period with an event of it, with the number of events and the
+day of the last one. ``active`` has a row for each entity and each period in which it is active, and ``periods`` has a
+row for every period from the first to the latest one with an event, so a period in which nothing happened is in it too.
+The latest period is in ``periods`` and the templates leave it out, because later events can still change it. Only
+``events_by_entity`` reads the table of events, so a table may have the name of any of the other parts.
 """
 
 CHURN = Template(
@@ -253,6 +257,109 @@ ORDER BY cells.cohort, cells.periods_since
         {"check": "range", "column": "active_entities", "min": 0},
         {"check": "range", "column": "retention_rate", "min": 0, "max": 1},
     ),
+)
+
+CHURN_TRAINING = Template(
+    name="churn_training",
+    summary="For each entity that was active in a period, what was known about it then, whether it was active in the "
+            "next period, and which split it belongs to.",
+    tables=ACTIVITY.tables,
+    params=(
+        *ACTIVITY.params,
+        Param("test_percent", "integer", "How many of every 100 entities are in the test split. The others are in the "
+                                         "train split.", default=20, minimum=1, maximum=99),
+        Param("seed", "string", "Text that is mixed into the split, so that another text splits the same entities in "
+                                "another way.", default="ldp"),
+    ),
+    sql=_PERIODS + """
+history AS (
+    SELECT
+        period,
+        entity,
+        events,
+        last_day,
+        sum(events) OVER by_entity AS events_total,
+        sum(CASE WHEN events >= {min_events} THEN 1 ELSE 0 END) OVER by_entity AS active_periods,
+        min(period) OVER by_entity AS first_period
+    FROM events_by_entity
+    WINDOW by_entity AS (PARTITION BY entity ORDER BY period)
+),
+
+training AS (
+    SELECT
+        periods.period AS as_of,
+        earlier.entity AS entity,
+        history.events AS events_last_period,
+        history.events_total,
+        history.active_periods,
+        date_diff({grain}, history.first_period, periods.period) AS periods_since_first,
+        date_diff('day', history.last_day, periods.period) AS days_since_last_event,
+        CASE WHEN later.entity IS NULL THEN 1 ELSE 0 END AS churned
+    FROM periods
+    JOIN active AS earlier ON earlier.period = periods.before
+    JOIN history ON history.entity = earlier.entity AND history.period = periods.before
+    LEFT JOIN active AS later ON later.entity = earlier.entity AND later.period = periods.period
+    WHERE periods.period > (SELECT first_period FROM bounds) AND periods.period < (SELECT last_period FROM bounds)
+)
+
+SELECT
+    as_of,
+    entity,
+    CAST(events_last_period AS BIGINT) AS events_last_period,
+    CAST(events_total AS BIGINT) AS events_total,
+    CAST(active_periods AS BIGINT) AS active_periods,
+    periods_since_first,
+    days_since_last_event,
+    CASE
+        WHEN md5_number_lower({seed} || ':' || CAST(entity AS VARCHAR)) % 100 < {test_percent} THEN 'test'
+        ELSE 'train'
+    END AS split,
+    churned
+FROM training
+ORDER BY as_of, entity
+""",
+    description="A training set for churn, with a row for each {grain} and each entity that was active in the {grain} "
+                "before it. An entity is active in a {grain} when it has {min_events} or more events in it. The "
+                "{grain} of a row is as_of, the point in time. The features are worked out from the events before "
+                "as_of and never from one on or after it, and the label churned says whether the entity was not "
+                "active in the {grain} that starts at as_of. The split is test for {test_percent} out of every 100 "
+                "entities, chosen by the md5 of the seed {seed} and the entity, and train for the others. It is the "
+                "same for every row of an entity and does not change when events or entities are added, so no entity "
+                "is in both splits. The first {grain} of the data has no row, because none comes before it, and "
+                "neither has the latest, which later events can still change. A {grain} in which nothing happened "
+                "has a row for each entity of the {grain} before it, all with churned 1.",
+    grain="one row for each {grain} from the second to the one before the latest {grain} with an event, and each "
+          "entity that was active in the {grain} before it",
+    columns={
+        "as_of": "The first day of the {grain} that the label is about. The features know only the events before it.",
+        "entity": "Who or what the row is about, as the entity column of the events has it.",
+        "events_last_period": "How many events the entity had in the {grain} before as_of, which is {min_events} or "
+                              "more.",
+        "events_total": "How many events the entity had before as_of, in all {grain}s.",
+        "active_periods": "In how many {grain}s before as_of the entity had {min_events} or more events.",
+        "periods_since_first": "How many {grain}s from the {grain} of the first event of the entity to as_of. It is 1 "
+                               "when the first event was in the {grain} before as_of.",
+        "days_since_last_event": "How many days from the day of the last event of the entity to as_of. It is 1 when "
+                                 "the last event was on the day before as_of.",
+        "split": "test for {test_percent} out of every 100 entities and train for the others, from the md5 of the "
+                 "seed and the entity. It is the same for every row of an entity.",
+        "churned": "1 when the entity was not active in the {grain} that starts at as_of, and 0 when it was.",
+    },
+    primary_key=("as_of", "entity"),
+    checks=(
+        {"check": "row_count", "min": 1},
+        {"check": "not_null", "columns": ["as_of", "entity", "events_last_period", "events_total", "active_periods",
+                                          "periods_since_first", "days_since_last_event", "split", "churned"]},
+        {"check": "unique", "columns": ["as_of", "entity"]},
+        {"check": "accepted_values", "column": "split", "values": ["train", "test"]},
+        {"check": "range", "column": "churned", "min": 0, "max": 1},
+        {"check": "range", "column": "events_last_period", "min": 1},
+        {"check": "range", "column": "events_total", "min": 1},
+        {"check": "range", "column": "active_periods", "min": 1},
+        {"check": "range", "column": "periods_since_first", "min": 1},
+        {"check": "range", "column": "days_since_last_event", "min": 1},
+    ),
+    tags=("training",),
 )
 
 _GRAINS = ("day", "week", "month", "quarter", "year")
@@ -654,7 +761,7 @@ ORDER BY sent_messages.period
     ),
 )
 
-BUILTIN_TEMPLATES = (ACTIVITY, CHURN, RETENTION, SESSIONS, FUNNEL, REPLY_RATE)
+BUILTIN_TEMPLATES = (ACTIVITY, CHURN, RETENTION, CHURN_TRAINING, SESSIONS, FUNNEL, REPLY_RATE)
 """Every template that comes with the library."""
 
 
@@ -664,5 +771,5 @@ def register_builtin_templates() -> None:
         register_template(template, replace=True)
 
 
-__all__ = ["ACTIVITY", "BUILTIN_TEMPLATES", "CHURN", "FUNNEL", "REPLY_RATE", "RETENTION", "SESSIONS",
+__all__ = ["ACTIVITY", "BUILTIN_TEMPLATES", "CHURN", "CHURN_TRAINING", "FUNNEL", "REPLY_RATE", "RETENTION", "SESSIONS",
            "register_builtin_templates"]

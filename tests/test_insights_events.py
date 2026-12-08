@@ -820,12 +820,13 @@ def test_a_table_may_have_the_name_of_any_part_of_the_query_without_changing_the
 # --------------------------------------------------------------------------- the templates as data
 
 
-def test_the_six_templates_are_registered_in_order_and_sound():
-    assert template_names() == ["activity", "churn", "funnel", "reply_rate", "retention", "sessions"]
+def test_the_seven_templates_are_registered_in_order_and_sound():
+    assert template_names() == ["activity", "churn", "churn_training", "funnel", "reply_rate", "retention",
+                                "sessions"]
     assert [template.name for template in builtin.BUILTIN_TEMPLATES] == [
-        "activity", "churn", "retention", "sessions", "funnel", "reply_rate"]
-    assert set(builtin.__all__) == {"ACTIVITY", "CHURN", "RETENTION", "SESSIONS", "FUNNEL", "REPLY_RATE",
-                                    "BUILTIN_TEMPLATES", "register_builtin_templates"}
+        "activity", "churn", "retention", "churn_training", "sessions", "funnel", "reply_rate"]
+    assert set(builtin.__all__) == {"ACTIVITY", "CHURN", "RETENTION", "CHURN_TRAINING", "SESSIONS", "FUNNEL",
+                                    "REPLY_RATE", "BUILTIN_TEMPLATES", "register_builtin_templates"}
     for name in template_names():
         assert get_template(name).definition_problems() == []
 
