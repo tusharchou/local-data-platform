@@ -663,7 +663,8 @@ day is a window, so a day is loaded once however often it runs again. This confi
   from before it have a null there.
 
 The restaurant example generates a week of these events, and
-[its README](examples/restaurant/README.md#the-app-events) loads three days of them.
+[its README](examples/restaurant/README.md#the-app-events) loads three days of them. The sessions, the funnel and the
+reply rate of the events are [insights](#insights-from-a-template).
 
 ### Table contracts
 
@@ -1041,12 +1042,39 @@ ldp run insights/monthly_activity.json
   data, with the columns `cohort`, `periods_since`, `cohort_size`, `active_entities` and `retention_rate`, and it has to
   pass seven checks. A period in which no entity of the cohort was active has a row with 0, so an entity that comes back
   later shows in the period it comes back. The latest period has no row.
-- **The restaurant example** has a config for each of them in `examples/restaurant/insights`. They read the orders, and
-  [its README](examples/restaurant/README.md#the-churn-and-the-cohorts-as-insights) runs them.
+- **The `sessions` template** groups the events of each entity into sessions. A session is a run of events in which no
+  two events that follow each other are more than `gap_minutes` apart, and `gap_minutes` is 30 unless the config gives
+  another number from 1 to 525600. An event that comes after exactly `gap_minutes` is still in the session. `types`
+  lists the kinds of event that count, and a config with no `types` counts every kind. An event counts once for each
+  `event_id`, and an event with no id, no entity or no time is left out. A session belongs to the period in which it
+  began, and a period in which none began has no row. The table has the columns `period`, `sessions`, `entities`,
+  `events`, `avg_events`, `avg_minutes`, `median_minutes`, `single_event_sessions` and `complete`, and it has to pass ten
+  checks. `complete` is false for the period of the latest event of the table, and for a period with a session that
+  ended less than `gap_minutes` before that event, because a later event can still join it.
+- **The `funnel` template** counts the sessions that reached each step of an ordered list of event kinds, for each
+  period. The sessions are made from the events of the steps only. A session reaches the first step with its first event
+  of that kind, and each later step with its first event of that kind at or after the event that reached the step before.
+  A session with no event of the first step is not in the funnel, and the `sessions` of a step are the sessions that
+  reached it or went further. `steps` is a list of 2 to 20 kinds of event, for example
+  `"steps": ["app_open", "menu_view", "order_placed"]`. The table has a row for each period and each step, with the
+  columns `period`, `step`, `step_name`, `sessions`, `entities`, `from_previous`, `from_first` and `complete`, and it has
+  to pass eight checks. `from_previous` is 1 for the first step, and empty when no session reached the step before.
+  `complete` is as it is for `sessions`.
+- **The `reply_rate` template** says how many messages were answered. A message is sent at its first event of the
+  `message_type` kind, and it is answered by the first event of the `reply_type` kind that has the same message id and
+  comes at the same time or at most `within_minutes` after, which is 1440 unless the config gives another number from 1
+  to 525600. `reply_type` has to be another kind than `message_type`, and a config that gives the same kind for both is
+  refused. The table has a row for each period in which a message was sent, with the columns `period`, `messages`,
+  `replied`, `reply_rate`, `median_minutes_to_reply` and `complete`, and it has to pass seven checks. `complete` is false
+  for the period of the latest event, and for a period with a message whose time to reply had not run out at that event.
+- **The restaurant example** has five configs in `examples/restaurant/insights`. The `churn` and `retention` configs read
+  the orders, and the `sessions`, `funnel` and `reply_rate` configs read the app events. Its README runs
+  [the first two](examples/restaurant/README.md#the-churn-and-the-cohorts-as-insights) and
+  [the other three](examples/restaurant/README.md#the-sessions-the-funnel-and-the-replies-as-insights).
 - **A value is never pasted into the SQL.** A parameter has a kind. A column is written as a quoted identifier, a choice
-  and a string as string literals, and a number or a flag from its own value after it was checked, so no value can end the
-  query that it is in. `ldp plan` and `ldp run` name a value that does not fit, with its path in the config, before any
-  table is read.
+  and a string as string literals, a list of strings as a list of string literals, and a number or a flag from its own
+  value after it was checked, so no value can end the query that it is in. `ldp plan` and `ldp run` name a value that
+  does not fit, with its path in the config, before any table is read.
 - **The config can add to the contract.** `metadata.docs` replaces the description, the owner and the grain of the
   template and adds columns and tags, and `metadata.quality` adds checks to those of the template. A failing check holds
   the run back and exits with 3, as it does for every table. An insight is a function of the whole of its input, so a

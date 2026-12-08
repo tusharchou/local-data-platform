@@ -5,10 +5,12 @@ column or which number it is, and can never say anything else.
 """
 
 import dataclasses
+import json
 import math
 
 import pytest
 
+from local_data_platform.cli import main
 from local_data_platform.exceptions import ConfigError
 from local_data_platform.insights import (
     PARAM_KINDS, REQUIRED, Param, Template, find_template, get_template, register_builtin_templates,
@@ -56,8 +58,8 @@ def test_suggest_names_the_closest_word_and_stays_quiet_when_none_is_close():
 # --------------------------------------------------------------------------- the kinds of parameter
 
 
-def test_the_kinds_are_the_six_that_the_docs_name():
-    assert PARAM_KINDS == ("column", "choice", "integer", "number", "boolean", "string")
+def test_the_kinds_are_the_seven_that_the_docs_name():
+    assert PARAM_KINDS == ("column", "choice", "integer", "number", "boolean", "string", "strings")
 
 
 @pytest.mark.parametrize("value, written", [
@@ -105,6 +107,64 @@ def test_a_string_is_any_clean_text_and_is_written_with_its_quotes_doubled():
     assert param.literal("'; DROP TABLE x; --") == "'''; DROP TABLE x; --'"
     for value in ("", "  ", None, 5, "a\x00b", "x" * (MAX_STRING + 1)):
         assert param.problem(value), value
+
+
+def test_strings_are_written_as_a_typed_list_of_string_literals():
+    param = Param("steps", "strings", "The steps.")
+    assert param.literal(["a", "b"]) == "CAST(['a', 'b'] AS VARCHAR[])"
+    assert param.literal(("a",)) == "CAST(['a'] AS VARCHAR[])"
+    assert param.literal([]) == "CAST([] AS VARCHAR[])"
+    assert param.literal(["it's", "a\\b"]) == "CAST(['it''s', 'a\\b'] AS VARCHAR[])"
+    assert param.literal(["']) ; DROP TABLE x; --"]) == "CAST([''']) ; DROP TABLE x; --'] AS VARCHAR[])"
+    assert param.literal(["a, b", "c]"]) == "CAST(['a, b', 'c]'] AS VARCHAR[])"
+
+
+@pytest.mark.parametrize("value, reason", [
+    ("a", "must be a list of strings"), (None, "must be a list of strings"), (3, "must be a list of strings"),
+    ({"a": 1}, "must be a list of strings"), ({"a"}, "must be a list of strings"),
+    (["a", ""], "item 2 must be a non-empty string"), (["a", " "], "item 2 must be a non-empty string"),
+    (["a", None], "item 2 must be a non-empty string"), ([3], "item 1 must be a non-empty string"),
+    ([["a"]], "item 1 must be a non-empty string"), (["a\x00b"], "item 1 has a control character in it"),
+    (["a", "b\nc"], "item 2 has a control character in it"),
+    (["x" * (MAX_STRING + 1)], "item 1 is 1001 characters long, and the most is 1000"),
+    (["a", "b", "a"], "has 'a' twice"), (("a", "a"), "has 'a' twice"), (["B", "A", "B"], "has 'B' twice"),
+])
+def test_a_list_that_is_not_a_list_of_different_clean_strings_is_refused_and_says_why(value, reason):
+    param = Param("steps", "strings", "The steps.")
+    assert param.problem(value) == reason
+    with pytest.raises(ConfigError, match="parameter steps"):
+        param.literal(value)
+
+
+def test_strings_that_are_different_only_in_case_or_space_are_different():
+    param = Param("steps", "strings", "The steps.")
+    assert param.problem(["a", "A", "a "]) is None
+
+
+def test_the_longest_string_in_a_list_is_accepted_and_the_list_may_be_empty():
+    param = Param("steps", "strings", "The steps.")
+    assert param.problem(["x" * MAX_STRING]) is None
+    assert param.problem([]) is None and param.problem(()) is None
+
+
+def test_the_items_of_a_list_are_counted_against_its_bounds_and_the_message_counts_in_the_singular():
+    param = Param("steps", "strings", "The steps.", minimum=2, maximum=3)
+    assert [param.problem(items) for items in (["a", "b"], ["a", "b", "c"])] == [None, None]
+    assert param.problem(["a"]) == "must have at least 2 items"
+    assert param.problem([]) == "must have at least 2 items"
+    assert param.problem(["a", "b", "c", "d"]) == "must have at most 3 items"
+    one = Param("one", "strings", "One.", minimum=1, maximum=1)
+    assert one.problem([]) == "must have at least 1 item" and one.problem(["a", "b"]) == "must have at most 1 item"
+    assert one.problem(["a"]) is None
+
+
+def test_the_default_of_strings_is_a_list_in_the_json_of_show():
+    assert Param("t", "strings", "Types.", default=("a", "b"), maximum=5).to_dict() == {
+        "name": "t", "kind": "strings", "description": "Types.", "required": False, "default": ["a", "b"],
+        "maximum": 5}
+    assert Param("t", "strings", "Types.", default=()).to_dict()["default"] == []
+    assert Param("t", "strings", "Types.", minimum=2).to_dict() == {
+        "name": "t", "kind": "strings", "description": "Types.", "required": True, "minimum": 2}
 
 
 def test_an_integer_is_a_whole_number_inside_its_bounds():
@@ -169,7 +229,12 @@ def test_a_parameter_is_listed_with_what_it_is_for_the_json_of_show():
     (Param("a", "column", "x.", choices=("a", "b")), "only a choice has choices"),
     (Param("a", "integer", "x.", minimum=5, maximum=1), "minimum is above the maximum"),
     (Param("a", "integer", "x.", minimum="1"), "the minimum must be a number"),
-    (Param("a", "column", "x.", minimum=1), "only an integer or a number has a minimum"),
+    (Param("a", "column", "x.", minimum=1), "only an integer, a number or a list of strings has a minimum"),
+    (Param("a", "strings", "x.", minimum=5, maximum=1), "minimum is above the maximum"),
+    (Param("a", "strings", "x.", maximum="1"), "the maximum must be a number"),
+    (Param("a", "strings", "x.", default=(), minimum=1), "the default () must have at least 1 item"),
+    (Param("a", "strings", "x.", default=("b", "b")), "the default ('b', 'b') has 'b' twice"),
+    (Param("a", "strings", "x.", default="b"), "the default 'b' must be a list of strings"),
     (Param("a", "integer", "x.", default=0, minimum=1), "the default 0 must be at least 1"),
     (Param("a", "choice", "x.", default="c", choices=("a", "b")), "the default 'c' must be one of a, b"),
 ])
@@ -185,6 +250,32 @@ def test_a_parameter_whose_bounds_are_the_same_number_has_that_one_value():
     param = Param("n", "integer", "A count.", default=3, minimum=3, maximum=3)
     assert param.definition_problems() == [] and param.problem(3) is None
     assert param.problem(2) == "must be at least 3" and param.problem(4) == "must be at most 3"
+
+
+@pytest.mark.parametrize("kind, default", [("integer", 2), ("number", 2.0), ("strings", ("a", "b"))])
+def test_the_bounds_of_an_integer_a_number_and_a_list_are_numbers_that_are_in_order(kind, default):
+    assert Param("n", kind, "N.", default=default, minimum=1, maximum=3).definition_problems() == []
+    assert Param("n", kind, "N.", default=default, minimum=2, maximum=2).definition_problems() == []
+    assert Param("n", kind, "N.", minimum=0).definition_problems() == []
+    assert Param("n", kind, "N.", maximum=0).definition_problems() == []
+    assert Param("n", kind, "N.", minimum=3, maximum=1).definition_problems() == [
+        "parameter n: the minimum is above the maximum"]
+    assert Param("n", kind, "N.", minimum="1").definition_problems() == [
+        "parameter n: the minimum must be a number, got '1'"]
+    assert Param("n", kind, "N.", maximum="3").definition_problems() == [
+        "parameter n: the maximum must be a number, got '3'"]
+    assert Param("n", kind, "N.", minimum="3", maximum="1").definition_problems() == [
+        "parameter n: the minimum must be a number, got '3'", "parameter n: the maximum must be a number, got '1'"]
+
+
+@pytest.mark.parametrize("kind, extra", [("column", {}), ("string", {}), ("boolean", {}),
+                                         ("choice", {"choices": ("a", "b")})])
+@pytest.mark.parametrize("bound", ["minimum", "maximum"])
+def test_a_column_a_string_a_flag_and_a_choice_have_no_bounds(kind, extra, bound):
+    param = Param("n", kind, "N.", **extra, **{bound: 1})
+
+    assert param.definition_problems() == [
+        "parameter n: only an integer, a number or a list of strings has a minimum or a maximum"]
 
 
 # --------------------------------------------------------------------------- a template
@@ -345,6 +436,115 @@ def test_the_contract_puts_the_values_into_the_words_and_is_gold():
                         "primary_key": ["v"], "columns": {"v": "The value of amount."}, "tags": ["insight", "demo"]}
 
 
+def with_names(**changes) -> Template:
+    """The sound template with a list of names that has a default, and that the SQL and the words use."""
+    template = sound(params=(*sound().params, Param("names", "strings", "The names.", default=("a", "b"), maximum=3)),
+                     sql=SQL + " AND list_contains({names}, kind)", description="Demo of {kind} for {names}.")
+    return dataclasses.replace(template, **changes) if changes else template
+
+
+def with_pair(required: bool = False) -> Template:
+    """The sound template with two strings, the second of which may not be the first. Both are required, or neither."""
+    left = Param("left", "string", "The left.") if required else Param("left", "string", "The left.", default="a")
+    right = (Param("right", "string", "The right.", different_from="left") if required
+             else Param("right", "string", "The right.", default="b", different_from="left"))
+    return sound(params=(*sound().params, left, right), sql=SQL + " AND {left} <> {right}")
+
+
+def test_a_value_that_may_not_be_the_value_of_another_parameter_is_refused_when_the_two_are_the_same():
+    template = with_pair()
+    given = {"value_col": "x"}
+
+    assert template.definition_problems() == []
+    assert template.param_problems({**given, "left": "x", "right": "y"}, ".params") == []
+    assert template.param_problems({**given, "left": "x", "right": "x"}, ".params") == [
+        (".params.right", "'x' is the same as left, and the two have to differ")]
+    # a default is a value too, so the default of this one and the default of the other one count
+    assert template.param_problems({**given, "right": "a"}, ".params") == [
+        (".params.right", "'a' is the same as left, and the two have to differ")]
+    assert template.param_problems({**given, "left": "b"}, ".params") == [
+        (".params.right", "'b' is the same as left, and the two have to differ")]
+    assert template.param_problems(given, ".params") == []
+    with pytest.raises(ConfigError, match=r"^params\.right: 'x' is the same as left, and the two have to differ"):
+        template.resolve({**given, "left": "x", "right": "x"})
+
+
+def test_a_parameter_that_is_missing_is_never_the_same_as_the_one_it_has_to_differ_from():
+    needed = with_pair(required=True)
+    given = {"value_col": "x"}
+
+    assert needed.definition_problems() == []
+    assert [path for path, _ in needed.param_problems(given, ".p")] == [".p.left", ".p.right"]
+    assert [path for path, _ in needed.param_problems({**given, "left": "x"}, ".p")] == [".p.right"]
+    assert [path for path, _ in needed.param_problems({**given, "right": "x"}, ".p")] == [".p.left"]
+    assert needed.param_problems({**given, "left": "x", "right": "y"}, ".p") == []
+    assert needed.param_problems({**given, "left": "x", "right": "x"}, ".p") == [
+        (".p.right", "'x' is the same as left, and the two have to differ")]
+
+
+def test_two_numbers_that_are_equal_are_the_same_whatever_their_kinds():
+    template = sound(params=(*sound().params, Param("left", "number", "The left.", default=1.5),
+                             Param("right", "integer", "The right.", default=2, different_from="left")),
+                     sql=SQL + " AND {left} <> {right}")
+
+    assert template.param_problems({"value_col": "x", "left": 4.0, "right": 4}, ".p") == [
+        (".p.right", "4 is the same as left, and the two have to differ")]
+    assert template.param_problems({"value_col": "x", "left": 4.5, "right": 4}, ".p") == []
+
+
+@pytest.mark.parametrize("params, expected", [
+    ((Param("right", "string", "R.", different_from="left"),),
+     "parameter right: it has to differ from 'left', which is not another parameter of the template"),
+    ((Param("right", "string", "R.", different_from="right"),),
+     "parameter right: it has to differ from 'right', which is not another parameter of the template"),
+    ((Param("left", "string", "L.", default="a"), Param("right", "string", "R.", default="a", different_from="left")),
+     "parameter right: the default 'a' is the default of left too"),
+])
+def test_a_parameter_that_has_to_differ_from_one_that_is_not_there_or_from_its_own_default_is_unsound(params, expected):
+    template = sound(params=(*sound().params, *params))
+
+    assert expected in template.definition_problems()
+
+
+def test_the_json_of_a_parameter_says_which_other_parameter_it_has_to_differ_from_only_when_it_has_to():
+    assert Param("r", "string", "R.", different_from="l").to_dict() == {
+        "name": "r", "kind": "string", "description": "R.", "required": True, "different_from": "l"}
+    assert "different_from" not in Param("r", "string", "R.").to_dict()
+
+
+def test_a_list_is_resolved_as_a_list_and_a_default_that_is_a_tuple_comes_out_as_a_list():
+    template = with_names()
+    assert template.definition_problems() == []
+    assert template.resolve({"value_col": "x"})["names"] == ["a", "b"]
+    given = ["c", "d"]
+    resolved = template.resolve({"value_col": "x", "names": ("c", "d")})["names"]
+    assert resolved == given and isinstance(resolved, list)
+    copy = template.resolve({"value_col": "x", "names": given})["names"]
+    assert copy == given and copy is not given
+
+
+def test_a_list_is_written_into_the_sql_as_a_typed_list_and_into_the_words_with_commas():
+    template = with_names()
+    values = template.resolve({"value_col": "x", "names": ["c", "it's"]})
+    sql = template.render(values, {"things": "t"})
+    assert sql.endswith("AND list_contains(CAST(['c', 'it''s'] AS VARCHAR[]), kind)")
+    assert template.contract(values)["description"] == "Demo of a for c, it's."
+    assert template.text("{names}", {"names": ("x",)}) == "x" and template.text("{names}", {"names": []}) == ""
+    assert template.text("{floor}", {"floor": 3}) == "3" and template.text("{flag}", {"flag": True}) == "True"
+
+
+def test_a_list_that_is_wrong_is_refused_with_the_path_of_the_parameter():
+    template = with_names()
+    problems = dict(template.param_problems({"value_col": "x", "names": ["a", "", "c", "d"]}, ".params"))
+    assert problems == {".params.names": "['a', '', 'c', 'd'] item 2 must be a non-empty string"}
+    problems = dict(template.param_problems({"value_col": "x", "names": ["a", "b", "c", "d"]}, ".params"))
+    assert problems == {".params.names": "['a', 'b', 'c', 'd'] must have at most 3 items"}
+    with pytest.raises(ConfigError, match=r"^params\.names: 'a' must be a list of strings"):
+        template.resolve({"value_col": "x", "names": "a"})
+    with pytest.raises(ConfigError, match=r"parameter names: \['a', 'a'\] has 'a' twice"):
+        template.render({**template.resolve({"value_col": "x"}), "names": ["a", "a"]}, {"things": "t"})
+
+
 def test_the_tags_are_the_insight_and_the_name_and_then_the_tags_of_the_template_without_repeats():
     template = sound(tags=("finance", "insight", "finance"))
     assert template.contract({"value_col": "x", "kind": "a"})["tags"] == ["insight", "demo", "finance"]
@@ -437,3 +637,44 @@ def test_the_templates_are_in_the_order_of_their_names(registered):
     registered(sound(name="aaa_first"))
     names = [template.name for template in templates()]
     assert names == sorted(names) and names[0] == "aaa_first"
+
+
+def parameter_lines(shown: str) -> dict[str, str]:
+    """The line of each parameter in what ``ldp insights show`` prints, with the runs of spaces closed up to one."""
+    block = shown.split("\nparameters, in metadata.insight.params\n")[1].split("\n\n")[0]
+    return {line.split()[0]: " ".join(line.split()) for line in block.splitlines()}
+
+
+def test_show_says_what_each_parameter_takes_what_it_has_by_default_and_what_the_example_gives_it(registered, capsys):
+    params = (Param("col", "column", "The column."),
+              Param("floor", "integer", "The floor.", default=1, minimum=0, maximum=10),
+              Param("least", "integer", "The least.", default=5, minimum=2),
+              Param("most", "number", "The most.", default=0.5, maximum=9),
+              Param("kind", "choice", "The kind.", default="a", choices=("a", "b")),
+              Param("pair", "strings", "The pair.", minimum=1, maximum=1),
+              Param("few", "strings", "The few.", minimum=2),
+              Param("many", "strings", "The many.", default=("x", "y"), minimum=0, maximum=3),
+              Param("nobody", "strings", "Nobody.", default=()),
+              Param("other", "string", "The other.", default="o", different_from="col"))
+    registered(sound(name="demo_show", params=params, sql="SELECT 1 AS v FROM {things}", columns={"v": "The value."},
+                     description="Demo of " + ", ".join(f"{{{param.name}}}" for param in params) + "."))
+
+    assert main(["insights", "show", "demo_show"]) == 0
+    shown = capsys.readouterr().out
+
+    assert parameter_lines(shown) == {
+        "col": "col column required The column.",
+        "floor": "floor integer default 1 The floor. At least 0. At most 10.",
+        "least": "least integer default 5 The least. At least 2.",
+        "most": "most number default 0.5 The most. At most 9.",
+        "kind": "kind choice default a The kind. One of a, b.",
+        "pair": "pair strings required The pair. At least 1 item. At most 1 item.",
+        "few": "few strings required The few. At least 2 items.",
+        "many": "many strings default x, y The many. At least 0 items. At most 3 items.",
+        "nobody": "nobody strings default none Nobody.",
+        "other": "other string default o The other. Not the same as col."}
+    example = json.loads(shown.split("\nexample\n")[1])["metadata"]["insight"]
+    assert example == {"template": "demo_show", "inputs": {"things": "<things config>"}, "params": {
+        "col": "<col>", "floor": 1, "least": 5, "most": 0.5, "kind": "a", "pair": ["<pair>"], "few": ["<few>"],
+        "many": ["x", "y"], "nobody": [], "other": "o"}}
+    assert list(example["params"]) == [param.name for param in params]

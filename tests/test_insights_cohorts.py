@@ -26,7 +26,7 @@ from local_data_platform.engine.duckdb import DuckDBEngine
 from local_data_platform.etl import run_config
 from local_data_platform.exceptions import ConfigError, DataQualityError
 from local_data_platform.format.iceberg import Iceberg
-from local_data_platform.insights import builtin, get_template, template_names
+from local_data_platform.insights import get_template
 from local_data_platform.quality.runner import run_checks
 from tests.support import load_example_module
 
@@ -213,15 +213,12 @@ def placed(events) -> list[tuple]:
 # --------------------------------------------------------------------------- the two templates as data
 
 
-def test_the_three_templates_are_registered_sound_and_take_the_same_parameters():
-    assert template_names() == ["activity", "churn", "retention"]
-    for name in template_names():
+def test_the_three_cohort_templates_are_registered_sound_and_take_the_same_parameters():
+    for name in ("activity", "churn", "retention"):
         assert get_template(name).definition_problems() == []
     activity = get_template("activity")
     for name in ("churn", "retention"):
         assert get_template(name).params == activity.params and get_template(name).tables == activity.tables
-    assert [template.name for template in builtin.BUILTIN_TEMPLATES] == ["activity", "churn", "retention"]
-    assert {"ACTIVITY", "CHURN", "RETENTION", "BUILTIN_TEMPLATES", "register_builtin_templates"} == set(builtin.__all__)
 
 
 def test_each_template_has_its_columns_its_primary_key_and_seven_checks():
@@ -716,7 +713,8 @@ def test_a_config_that_names_a_template_that_is_not_there_is_told_which_ones_are
     load_events(tmp_path)
     path = insight(tmp_path, "churm")
 
-    with pytest.raises(ConfigError, match=r"churn, retention|activity, churn, retention"):
+    with pytest.raises(ConfigError, match=r"The templates are activity, churn, funnel, reply_rate, retention, "
+                                          r"sessions\. Did you mean 'churn'\?"):
         Config.from_json(path)
 
 

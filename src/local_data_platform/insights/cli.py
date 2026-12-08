@@ -90,6 +90,34 @@ def _check_text(check: dict[str, Any]) -> str:
                      for key, value in check.items() if key != "check")
 
 
+def _limits(param: Any) -> str:
+    """The words that say how many items a list takes, how small a number may be, and what a value may not equal."""
+    unit = ""
+    extra = f" One of {', '.join(param.choices)}." if param.choices else ""
+    for label, bound in (("At least", param.minimum), ("At most", param.maximum)):
+        if bound is not None:
+            if param.kind == "strings":
+                unit = " item" if bound == 1 else " items"
+            extra += f" {label} {bound}{unit}."
+    if param.different_from:
+        extra += f" Not the same as {param.different_from}."
+    return extra
+
+
+def _default_text(param: Any) -> str:
+    if param.required:
+        return "required"
+    if param.kind == "strings":
+        return f"default {', '.join(param.default) or 'none'}"
+    return f"default {param.default}"
+
+
+def _example_value(param: Any) -> Any:
+    if not param.required:
+        return param.default
+    return [f"<{param.name}>"] if param.kind == "strings" else f"<{param.name}>"
+
+
 def _show_text(template: Any) -> str:
     lines = [template.name, f"  {template.summary}", "",
              "tables, each the dataset config that writes it, in metadata.insight.inputs"]
@@ -98,13 +126,7 @@ def _show_text(template: Any) -> str:
     lines += ["", "parameters, in metadata.insight.params"]
     rows = []
     for param in template.params:
-        extra = f" One of {', '.join(param.choices)}." if param.choices else ""
-        if param.minimum is not None:
-            extra += f" At least {param.minimum}."
-        if param.maximum is not None:
-            extra += f" At most {param.maximum}."
-        default = "required" if param.required else f"default {param.default}"
-        rows.append((param.name, param.kind, default, f"{param.description}{extra}"))
+        rows.append((param.name, param.kind, _default_text(param), f"{param.description}{_limits(param)}"))
     widths = [max(len(row[position]) for row in rows) if rows else 0 for position in range(3)]
     lines += ["  " + "  ".join([cell.ljust(widths[position]) for position, cell in enumerate(row[:3])] + [row[3]])
               for row in rows]
@@ -117,8 +139,7 @@ def _show_text(template: Any) -> str:
     check_width = max((len(check["check"]) for check in template.checks), default=0)
     lines += [f"  {check['check'].ljust(check_width)}  {_check_text(check)}" for check in template.checks] or ["  none"]
     example = {"template": template.name, "inputs": {role: f"<{role} config>" for role in template.tables},
-               "params": {param.name: f"<{param.name}>" if param.required else param.default
-                          for param in template.params}}
+               "params": {param.name: _example_value(param) for param in template.params}}
     lines += ["", "example", "  " + json.dumps({"metadata": {"insight": example}}, indent=2).replace("\n", "\n  ")]
     return "\n".join(lines)
 

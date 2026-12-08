@@ -8,8 +8,8 @@ template answers it with one SQL query over the tables of a lake. The query has 
 A hole is a name in braces. A name is a **table**, which is the role that one of the tables of the config plays, or a
 **parameter**. A parameter has a kind, and the kind decides what a value may be and how it is written into the SQL, so
 a value is never pasted as it came. A column is quoted as an identifier, a choice and a string are quoted as string
-literals, and a number or a flag is written from its own value, after it was checked. No value can end the query it is
-in.
+literals, a list of strings is written as a list of those literals, and a number or a flag is written from its own
+value, after it was checked. No value can end the query it is in.
 
 The template also carries the contract of the table it makes: what it means, what one row is, what each column holds
 and the quality checks that the table has to pass. A table that comes from a template is therefore a gold table that
@@ -30,7 +30,7 @@ from typing import Any
 
 from local_data_platform.exceptions import ConfigError
 
-PARAM_KINDS = ("column", "choice", "integer", "number", "boolean", "string")
+PARAM_KINDS = ("column", "choice", "integer", "number", "boolean", "string", "strings")
 """The kinds of parameter. Each says what a value is and how it is written into the SQL."""
 
 MAX_NAME = 255
@@ -87,13 +87,16 @@ class Param:
         kind: One of :data:`PARAM_KINDS`. ``column`` is the name of a column of the table, written as an identifier.
             ``choice`` is one of ``choices``, written as a string literal. ``integer`` and ``number`` are written as
             numbers, within ``minimum`` and ``maximum``. ``boolean`` is written as ``true`` or ``false``. ``string``
-            is any text, written as a string literal.
+            is any text, written as a string literal. ``strings`` is a list of different strings, written as a
+            ``VARCHAR[]`` list, and its ``minimum`` and ``maximum`` are the fewest and the most items.
         description: What the parameter means, for ``ldp insights show``.
         default: The value that a config that gives none gets. :data:`REQUIRED`, which is the default of the default,
             makes the parameter one that every config has to give.
         choices: The values of a ``choice``.
-        minimum: The least value of an ``integer`` or a ``number``.
-        maximum: The greatest value of an ``integer`` or a ``number``.
+        minimum: The least value of an ``integer`` or a ``number``, or the fewest items of ``strings``.
+        maximum: The greatest value of an ``integer`` or a ``number``, or the most items of ``strings``.
+        different_from: The name of another parameter of the template whose value this one may not have, such as the
+            kind of event of a reply, which is not the kind of event of the message.
     """
 
     name: str
@@ -103,6 +106,7 @@ class Param:
     choices: tuple[str, ...] = ()
     minimum: int | float | None = None
     maximum: int | float | None = None
+    different_from: str | None = None
 
     @property
     def required(self) -> bool:
@@ -126,14 +130,15 @@ class Param:
                 problems.append(f"parameter {self.name}: the choices list a value twice")
         elif self.choices:
             problems.append(f"parameter {self.name}: only a choice has choices")
-        if self.kind in ("integer", "number"):
+        if self.kind in ("integer", "number", "strings"):
             for label, bound in (("minimum", self.minimum), ("maximum", self.maximum)):
                 if bound is not None and not _is_number(bound):
                     problems.append(f"parameter {self.name}: the {label} must be a number, got {bound!r}")
             if _is_number(self.minimum) and _is_number(self.maximum) and self.minimum > self.maximum:
                 problems.append(f"parameter {self.name}: the minimum is above the maximum")
         elif self.minimum is not None or self.maximum is not None:
-            problems.append(f"parameter {self.name}: only an integer or a number has a minimum or a maximum")
+            problems.append(f"parameter {self.name}: only an integer, a number or a list of strings has a minimum "
+                            "or a maximum")
         if not self.required:
             reason = self.problem(self.default)
             if reason:
@@ -143,15 +148,12 @@ class Param:
     def problem(self, value: Any) -> str | None:
         """Why ``value`` is not a value of this parameter, as a phrase that goes after the value, or ``None``."""
         kind = self.kind
-        if kind in ("column", "string"):
-            limit = MAX_NAME if kind == "column" else MAX_STRING
-            if not isinstance(value, str) or not value.strip():
-                return "must be a non-empty string" + (" that names a column" if kind == "column" else "")
-            if len(value) > limit:
-                return f"is {len(value)} characters long, and the most is {limit}"
-            if _CONTROL.search(value):
-                return "has a control character in it"
-            return None
+        if kind == "column":
+            return _text_problem(value, MAX_NAME, " that names a column")
+        if kind == "string":
+            return _text_problem(value, MAX_STRING)
+        if kind == "strings":
+            return self._items_problem(value)
         if kind == "choice":
             if not isinstance(value, str) or value not in self.choices:
                 return f"must be one of {', '.join(self.choices)}"
@@ -168,6 +170,23 @@ class Param:
             return f"must be at most {self.maximum}"
         return None
 
+    def _items_problem(self, value: Any) -> str | None:
+        if not isinstance(value, (list, tuple)):
+            return "must be a list of strings"
+        seen: set[str] = set()
+        for position, item in enumerate(value, start=1):
+            reason = _text_problem(item, MAX_STRING)
+            if reason:
+                return f"item {position} {reason}"
+            if item in seen:
+                return f"has {item!r} twice"
+            seen.add(item)
+        if self.minimum is not None and len(value) < self.minimum:
+            return f"must have at least {self.minimum} {_items(self.minimum)}"
+        if self.maximum is not None and len(value) > self.maximum:
+            return f"must have at most {self.maximum} {_items(self.maximum)}"
+        return None
+
     def literal(self, value: Any) -> str:
         """The SQL text of a value that :meth:`problem` accepted.
 
@@ -181,6 +200,8 @@ class Param:
             return quote_identifier(value)
         if self.kind in ("choice", "string"):
             return quote_string(value)
+        if self.kind == "strings":
+            return "CAST([" + ", ".join(quote_string(item) for item in value) + "] AS VARCHAR[])"
         if self.kind == "boolean":
             return "true" if value else "false"
         return str(value)
@@ -190,10 +211,10 @@ class Param:
         data: dict[str, Any] = {"name": self.name, "kind": self.kind, "description": self.description,
                                 "required": self.required}
         if not self.required:
-            data["default"] = self.default
+            data["default"] = list(self.default) if self.kind == "strings" else self.default
         if self.choices:
             data["choices"] = list(self.choices)
-        for key in ("minimum", "maximum"):
+        for key in ("minimum", "maximum", "different_from"):
             if getattr(self, key) is not None:
                 data[key] = getattr(self, key)
         return data
@@ -201,6 +222,26 @@ class Param:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _text_problem(value: Any, limit: int, what: str = "") -> str | None:
+    """Why ``value`` is not clean text of at most ``limit`` characters, or ``None``. ``what`` ends the first phrase."""
+    if not isinstance(value, str) or not value.strip():
+        return "must be a non-empty string" + what
+    if len(value) > limit:
+        return f"is {len(value)} characters long, and the most is {limit}"
+    if _CONTROL.search(value):
+        return "has a control character in it"
+    return None
+
+
+def _items(count: int) -> str:
+    return "item" if count == 1 else "items"
+
+
+def _words(value: Any) -> str:
+    """A value as the words of the contract, with the items of a list joined by a comma."""
+    return ", ".join(value) if isinstance(value, (list, tuple)) else str(value)
 
 
 # ---------------------------------------------------------------------- a template
@@ -268,6 +309,7 @@ class Template:
             problems.append(f"{role!r} is both a table and a parameter")
         for param in self.params:
             problems.extend(param.definition_problems())
+            problems.extend(self._different_problems(param))
         problems.extend(self._hole_problems())
         if not self.columns:
             problems.append("a template describes at least one column")
@@ -281,6 +323,17 @@ class Template:
             if not isinstance(check, Mapping) or not isinstance(check.get("check"), str):
                 problems.append(f"checks[{position}]: must be an object with a 'check' name")
         return problems
+
+    def _different_problems(self, param: Param) -> list[str]:
+        if param.different_from is None:
+            return []
+        other = self._by_name.get(param.different_from)
+        if other is None or other is param:
+            return [f"parameter {param.name}: it has to differ from {param.different_from!r}, which is not another "
+                    "parameter of the template"]
+        if not param.required and param.default == other.default:
+            return [f"parameter {param.name}: the default {param.default!r} is the default of {other.name} too"]
+        return []
 
     def _hole_problems(self) -> list[str]:
         problems: list[str] = []
@@ -329,6 +382,12 @@ class Template:
             reason = param.problem(values[param.name])
             if reason:
                 problems.append((path, f"{values[param.name]!r} {reason}"))
+        for param in self.params:
+            other = self._by_name.get(param.different_from)
+            mine = values.get(param.name, param.default)
+            if other is not None and mine is not REQUIRED and mine == values.get(other.name, other.default):
+                problems.append((f"{where}.{param.name}", f"{mine!r} is the same as {other.name}, and the two have to "
+                                                          "differ"))
         return problems
 
     def resolve(self, values: Any) -> dict[str, Any]:
@@ -343,7 +402,8 @@ class Template:
             path, message = problems[0]
             raise ConfigError(f"params{path}: {message}")
         given = values or {}
-        return {param.name: given.get(param.name, param.default) for param in self.params}
+        resolved = {param.name: given.get(param.name, param.default) for param in self.params}
+        return {name: list(value) if isinstance(value, (list, tuple)) else value for name, value in resolved.items()}
 
     # ------------------------------------------------------------------ writing the SQL and the contract
 
@@ -375,7 +435,7 @@ class Template:
 
     def text(self, text: str, values: Mapping[str, Any]) -> str:
         """``text`` with each ``{parameter}`` replaced by its value, for the words of the contract."""
-        return _HOLE.sub(lambda match: str(values[match.group(1)]), text)
+        return _HOLE.sub(lambda match: _words(values[match.group(1)]), text)
 
     def contract(self, values: Mapping[str, Any]) -> dict[str, Any]:
         """The ``metadata.docs`` block of the table that the template makes, with the parameters put into its words.

@@ -1,0 +1,25 @@
+{
+  "identifier": "app_funnel",
+  "who": "customer insights",
+  "what": "how many sessions in the app reached each step from opening the app to placing an order, for each month",
+  "metadata": {
+    "insight": {
+      "template": "funnel",
+      "inputs": {"events": "../events/app_events.json"},
+      "params": {
+        "entity": "user_id",
+        "time": "event_ts",
+        "event_type": "event_type",
+        "steps": ["app_open", "menu_view", "add_to_cart", "checkout_start", "order_placed"],
+        "gap_minutes": 30,
+        "grain": "month"
+      }
+    },
+    "docs": {"owner": "customer insights"},
+    "target": {
+      "name": "app_funnel",
+      "format": "ICEBERG",
+      "catalog": {"identifier": "gold", "warehouse_path": "../warehouse"}
+    }
+  }
+}

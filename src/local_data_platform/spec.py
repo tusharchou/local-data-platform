@@ -582,8 +582,9 @@ def json_schema() -> dict[str, Any]:
                                "description": "The dataset config that writes each table that the template reads, by "
                                               "the name that the template gives the table."},
                     "params": {"type": "object", "description": "The value of each parameter of the template. A "
-                                                                "column is the name of a column, and a choice is one "
-                                                                "of its values."},
+                                                                "column is the name of a column, a choice is one of "
+                                                                "its values, and some parameters are a list of "
+                                                                "different strings."},
                 },
             },
             "lineage": {
