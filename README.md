@@ -103,7 +103,7 @@ More demos, each one a `make` target (see [Development](#development)):
 | `spark` | PySpark | The experimental `SparkEngine`, which also needs a JDK 17+ |
 | `excel` | openpyxl and defusedxml | Excel workbooks (`.xlsx`) as a source, for `ExcelToCSV` and `ExcelToIceberg` |
 | `dbt` | dbt-core, the dbt-duckdb adapter and DuckDB | `ldp dbt`, which runs a dbt project over your Iceberg tables and publishes the models you mark back to Iceberg ([how it works](docs/design/warehousing.md)), and the tests marked `dbt` |
-| `notebook` | marimo, Altair and DuckDB | The local dashboard, `ldp dashboard` ([guide](docs/dashboard.md)) |
+| `notebook` | marimo, Altair and DuckDB | The local dashboard, `ldp dashboard` ([guide](docs/dashboard.md)), and the [churn notebook](examples/restaurant/README.md#the-churn-notebook) of the restaurant example |
 | `dev` | pytest, flake8, build, DuckDB, `moto[server]`, the MCP SDK, openpyxl | Working on the library |
 | `docs` | MkDocs and plugins | Building the docs |
 
@@ -1084,6 +1084,13 @@ ldp run insights/monthly_activity.json
   Its README runs [the first two](examples/restaurant/README.md#the-churn-and-the-cohorts-as-insights),
   [the training set](examples/restaurant/README.md#the-churn-training-set-as-an-insight) and
   [the other three](examples/restaurant/README.md#the-sessions-the-funnel-and-the-replies-as-insights).
+- **A notebook goes from the tables to a first model.** `examples/restaurant/notebooks/churn.py` is a marimo notebook
+  that opens the work folder of the restaurant example with `open_lake`, shows the churn and the cohorts, loads the pinned
+  `churn_train@v1` and `churn_test@v1` with `datasets.load`, and scores a rule that is written in SQL and, when
+  scikit-learn is installed, a logistic regression, both on the test split. It needs the `notebook` extra and no other.
+  `make notebook` opens it in the marimo editor, `python examples/restaurant/notebooks/churn.py --workdir DIR` runs it
+  headless, prints the scores and exits with 0, and `make notebook-ipynb` writes a Jupyter copy. It only reads, so it
+  writes nothing in the work folder. See [the churn notebook](examples/restaurant/README.md#the-churn-notebook).
 - **A value is never pasted into the SQL.** A parameter has a kind. A column is written as a quoted identifier, a choice
   and a string as string literals, a list of strings as a list of string literals, and a number or a flag from its own
   value after it was checked, so no value can end the query that it is in. `ldp plan` and `ldp run` name a value that
@@ -1868,6 +1875,8 @@ make demo-orchestration   # the restaurant's nightly workflow, a backfill and a 
 make demo-gold    # the restaurant data mart: a blocked batch, gold tables, a release, a metric and files for people
 make demo-monitor # the restaurant's orders watched through a late table, a short batch, a new column and a revenue drop
 make demo-bi      # two reports on the gold tables, a site, and a daily message sent twice to a stub of Slack
+make notebook     # the restaurant's churn notebook in the marimo editor (needs the notebook extra)
+make notebook-ipynb   # a Jupyter copy of it in the work folder (needs the notebook extra and nbformat)
 make spark-test   # opt-in Spark integration tests (LDP_RUN_SPARK=1, scala-cli)
 make rest-test    # opt-in REST catalog integration tests (LDP_RUN_REST=1, scala-cli)
 make dbt-test     # the tests that need the dbt extra (pip install -e ".[dev,dbt]" first)

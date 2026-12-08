@@ -191,6 +191,110 @@ split. `tests/test_insights_training.py` works the rows out again in plain Pytho
 split taken from `hashlib` and not from DuckDB, and `tests/test_restaurant_insights.py` compares the rows of each month
 with `churn_by_month`, with dbt.
 
+### The churn notebook
+
+`notebooks/churn.py` is a marimo notebook that goes from these tables to a first model of who churns. It needs the
+`notebook` extra, which installs marimo and Altair, and no other. It opens the work folder with `open_lake`, shows the
+`churn_rate` and `cohort_retention` tables with a chart for each, loads the pinned `churn_train@v1` and `churn_test@v1`
+with `datasets.load`, and scores a rule that is written in SQL and, when scikit-learn is installed, a logistic
+regression. The rule and the model are chosen and fitted on the train split and only scored on the test split, and the
+notebook stops if a customer is in both splits. No extra installs scikit-learn, so without it the notebook says so and
+carries on.
+
+The notebook reads a project that has the three insights run and the two splits pinned. If you ran the commands above in
+this order, `ldp_demo/restaurant` is that project. From a clean clone these commands make it.
+
+```bash
+make demo-warehouse
+cp -r examples/restaurant/insights ldp_demo/restaurant/insights
+ldp run ldp_demo/restaurant/insights/churn_rate.json
+ldp run ldp_demo/restaurant/insights/cohort_retention.json
+ldp run ldp_demo/restaurant/insights/churn_training.json
+ldp datasets pin ldp_demo/restaurant/insights/churn_training.json churn_train --filter "split = 'train'"
+ldp datasets pin ldp_demo/restaurant/insights/churn_training.json churn_test --filter "split = 'test'"
+```
+
+`make notebook` opens the notebook in the marimo editor on `ldp_demo/restaurant`, and `make notebook WAREHOUSE_DIR=other/folder`
+opens it on another project. The editor does not run the cells of a notebook that it opens, unless it is told to, and
+`make notebook` tells it to for that run. Without `make`, press the run button at the bottom right of the page.
+
+```bash
+marimo edit examples/restaurant/notebooks/churn.py -- --workdir ldp_demo/restaurant
+```
+
+The same file runs as a script, with no browser, and `tests/test_notebook.py` runs it that way. It runs every cell in order,
+prints the scores and exits with 0.
+
+```bash
+python examples/restaurant/notebooks/churn.py --workdir ldp_demo/restaurant
+```
+
+```
+train split 277 rows 99 customers 78 churned
+test split 79 rows 27 customers 25 churned
+reference every customer churns, test accuracy 0.316 precision 0.316 recall 1.000 f1 0.481 (tp 25 fp 54 fn 0 tn 0)
+rule no order in the last 1 day, test accuracy 0.380 precision 0.338 recall 1.000 f1 0.505 (tp 25 fp 49 fn 0 tn 5)
+logistic regression skipped, scikit-learn is not installed (pip install scikit-learn)
+```
+
+Without `--workdir` the notebook reads the current folder when that folder has a `config` and a `warehouse` folder, and
+`ldp_demo/restaurant` when it does not. A folder that is not ready stops the notebook with a message that says what to
+run, and a script run exits with 1. The message names the missing project, the missing tables or the missing pins.
+
+The rule is the baseline. A customer churns when the last order was more than N days before the month, and N is the value
+with the best F1 on the train split, which is 1. That is nearly the same as saying that every customer churns, which is
+the reference line, and it scores an F1 of 0.505 against 0.481 on the test split. The days since the last order tell
+little in this data. On the train split the share of rows that churn is between 0.188 and 0.345 in each of the seven
+five-day bands of `days_since_last_event`, with no trend, and it falls from 0.354 for a customer with one active month to
+0.056 for one with five. A model that uses all five features has more to work with than the rule, so the notebook fits
+one when it can.
+
+With scikit-learn installed the last line of the output is the model. It is a logistic regression on `events_last_period`,
+`events_total`, `active_periods`, `periods_since_first` and `days_since_last_event`, scaled to the mean and the standard
+deviation of the train split, fitted on the 277 train rows and scored on the 79 test rows. With scikit-learn 1.9.1 it
+prints this line.
+
+```
+logistic regression, test accuracy 0.494 precision 0.297 recall 0.440 f1 0.355 (tp 11 fp 26 fn 14 tn 28)
+```
+
+On this data the model does not beat the rule. Its F1 of 0.355 is below the 0.505 of the rule and the 0.481 of the
+reference, and only its accuracy of 0.494 is above theirs. The test split has 79 rows from 27 customers and the notebook
+gives no interval, so a gap of this size says little. The classes are weighted so that each counts the same in the fit,
+because a model without weights says that no customer churns, on the train split as well as on the test split. That model
+was scored on the test split once before the weights were added, so the choice was not made blind to it.
+
+The notebook only reads. A run leaves the work folder, the current folder and the folder of the notebook as they were.
+marimo keeps its own configuration, log and state in the home folder. A plain `marimo edit` of the notebook also writes a
+session snapshot with the rendered outputs to `__marimo__/session` next to it, which `.gitignore` lists, and `make notebook`
+does not, because marimo keeps no snapshot when the editor runs the cells itself. `tests/test_notebook.py` runs the script
+in a subprocess against a project that it builds with no dbt, works every number out again in plain Python from the
+generator's orders, and checks the two Makefile targets. It skips without the `notebook` extra.
+
+#### The notebook in Jupyter
+
+`make notebook-ipynb` writes a Jupyter copy of the notebook to `ldp_demo/restaurant/churn.ipynb`, or to the `WAREHOUSE_DIR`
+that it is given, with `marimo export ipynb`. It needs nbformat, which the `notebook` extra does not install. The copy
+holds the code of the cells in the order that marimo runs them, and no outputs. It is a copy of `churn.py` as it is when
+the target runs, so run the target again after a change.
+
+```bash
+pip install nbformat jupyterlab
+make notebook-ipynb
+cd ldp_demo/restaurant
+jupyter lab churn.ipynb
+```
+
+The copy names no kernel, so choose the Python of the environment that has the `notebook` extra, and run all the cells.
+A kernel starts in the folder of its notebook, which here is the project, so the notebook finds the project by the rule
+above and needs no `--workdir`. It prints the same lines as the script.
+
+Jupyter cannot draw what marimo makes. The tables, the stacks that hold a chart and a table, and the slider show as empty
+cells in Jupyter, because marimo's own page is what draws them. The slider keeps its start value, which is the N of the
+train split, so the scores are the ones of the script. The data is all there. `churn_rows` and `cohort_rows` are lists
+of rows, and `churn_chart`, `cohort_chart` and `candidates_chart` are Altair charts, which Jupyter draws when a new cell
+ends with the name of one.
+
 ## Late orders, and how `fct_orders` loads
 
 Batch 2 holds July's orders and five orders that were placed at the end of June and only reached the lake in July,
@@ -656,6 +760,7 @@ morning. The [dashboard guide](../../docs/dashboard.md) describes the live page,
 | `reports/` | The two report files of the bi layer, `daily_sales.json` and `weekly_review.json`, which `run.py` copies into the work folder |
 | `events/` | The config of the app events, `app_events.json`, which loads the files of `landing/events` into `raw.app_events`. `run.py` does not copy it |
 | `insights/` | The six insight configs. `churn_rate.json`, `cohort_retention.json` and `churn_training.json` read `config/orders.json`, and `app_sessions.json`, `app_funnel.json` and `message_replies.json` read `events/app_events.json`. `run.py` does not copy them |
+| `notebooks/` | `churn.py`, the marimo notebook of [the churn notebook](#the-churn-notebook). `run.py` does not copy it, and it writes nothing |
 | `run.py` | The narrated walkthrough |
 | `webhook_stub.py` | A stub of a Slack webhook on 127.0.0.1 for the bi layer. It can also run on its own |
 | `airflow_dag.py` | A one-task Airflow 3 DAG that loads the daily drops, one data interval at a time. [The Airflow guide](../../docs/airflow.md) runs it |
@@ -678,6 +783,7 @@ gate, the release and the metrics against numbers that it works out in plain Pyt
 `tests/test_insights_training.py` does the same for the training set, and
 `tests/test_restaurant_insights.py` compares the three with the model and the metric with dbt.
 `tests/test_insights_events.py` runs the three insights over the app events on the generated events with no dbt.
+`tests/test_notebook.py` runs the churn notebook as a script and with marimo's own runner on a project that it builds with no dbt, and checks the Makefile targets of the notebook.
 `tests/test_restaurant_monitoring.py` runs the monitoring layer offline, without dbt in every job and with dbt in the `dbt`
 job, and checks every alert it sends, and `tests/test_docs_monitoring.py` runs every command of the monitoring guide.
 `tests/test_restaurant_bi.py` runs the bi layer with dbt, and checks the figures of 31 July against numbers that it works

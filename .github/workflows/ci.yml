@@ -43,7 +43,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       # dev brings moto[server] (the S3 and Glue tests) and the MCP SDK; s3 and glue bring boto3; notebook brings marimo and
-      # Altair, so that the tests of `ldp dashboard` run here and skip in the other jobs.
+      # Altair, so that the tests of `ldp dashboard` and of the churn notebook run here and skip in the other jobs.
       - name: Install the package with the dev, bigquery, s3, glue and notebook extras
         env:
           PYICEBERG_VERSION: ${{ matrix.pyiceberg }}

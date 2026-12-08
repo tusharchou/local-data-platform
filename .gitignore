@@ -19,6 +19,9 @@ ldp_demo/
 *.db
 # Run state LDP writes next to a config or under a warehouse (event and audit JSONL, locks, manifests)
 .ldp/
+# marimo edit writes a session snapshot with the rendered outputs of a notebook, tables included, next to it
+# (examples/restaurant/notebooks/__marimo__/), unless the editor runs the cells itself, which make notebook does.
+__marimo__/
 # scala-cli, Bloop and Metals build output, at any depth (spark/, tools/rest_fixture/, examples/*/spark/).
 # They hold absolute local paths and the build machine's PATH.
 .scala-build/

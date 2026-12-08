@@ -21,6 +21,9 @@ ROBOTICS_ARGS ?=
 WAREHOUSE_DIR ?= $(DEMO_DIR)/restaurant
 WAREHOUSE_HINT := pip install "local-data-platform[dbt,excel]"
 DBT_HINT := pip install "local-data-platform[dbt]"
+# The restaurant example's churn notebook, and the extra it needs (marimo and Altair).
+CHURN_NOTEBOOK ?= examples/restaurant/notebooks/churn.py
+NOTEBOOK_HINT := pip install "local-data-platform[notebook]"
 
 # The JVM demos and tests. scala-cli provisions its own JDK (Temurin 17) and the Maven jars on first use.
 SCALA_CLI ?= $(firstword $(shell command -v scala-cli 2>/dev/null) $(wildcard $(HOME)/.local/bin/scala-cli) scala-cli)
@@ -37,7 +40,7 @@ REST_CONFIG  ?= $(REST_DIR)/rides_rest.json
 
 .PHONY: help all install lint test demo build smoke docs serve-docs generate-docs clean \
 	demo-robotics demo-agent demo-warehouse demo-orchestration demo-gold demo-monitor demo-bi demo-spark demo-rest demo-all spark-test rest-test \
-	dbt-test \
+	dbt-test notebook notebook-ipynb \
 	check-scala-cli
 
 help:
@@ -64,6 +67,9 @@ help:
 	@echo "  demo-bi        Run the restaurant example's bi layer into ./$(WAREHOUSE_DIR): the gold tables, two reports checked and built"
 	@echo "                 into a site, the daily report sent twice to a stub of Slack, and a DuckDB file for BI tools (needs the"
 	@echo "                 dbt extra, and no network)"
+	@echo "  notebook       Open the restaurant example's churn notebook in the marimo editor, on ./$(WAREHOUSE_DIR) (needs the"
+	@echo "                 notebook extra and a project built as examples/restaurant/README.md says)"
+	@echo "  notebook-ipynb Write a Jupyter copy of that notebook to ./$(WAREHOUSE_DIR)/churn.ipynb (needs the notebook extra and nbformat)"
 	@echo "  demo-spark     Run the Scala Spark job on the demo table, then read its output back with pyiceberg"
 	@echo "                 (needs scala-cli)"
 	@echo "  demo-rest      Start the Iceberg REST catalog fixture ($(REST_FIXTURE)) on port $(REST_PORT), run a"
@@ -244,6 +250,29 @@ demo-all:
 check-scala-cli:
 	@command -v "$(SCALA_CLI)" >/dev/null 2>&1 || \
 		{ echo "scala-cli not found (looked for '$(SCALA_CLI)'). Install it: $(SCALA_CLI_HINT)" >&2; exit 1; }
+
+# ------------------------------------------------------------------------------
+# Notebooks
+# ------------------------------------------------------------------------------
+
+# The churn notebook reads the restaurant project in $(WAREHOUSE_DIR), with the churn and cohort insights run and the two
+# splits of the churn training set pinned, as examples/restaurant/README.md builds it. It only reads. Both targets need the
+# notebook extra, and the notebook fits a logistic regression when scikit-learn is installed (no extra installs it).
+# The editor does not run a notebook when it opens it unless it is told to, and this target tells it to, for this run only.
+notebook:
+	@$(PY) -c "import marimo, altair" 2>/dev/null || \
+		{ echo 'marimo and Altair are not installed. Install them: $(NOTEBOOK_HINT)' >&2; exit 1; }
+	$(PY) -m marimo edit --config runtime.auto_instantiate=true $(CHURN_NOTEBOOK) -- --workdir $(WAREHOUSE_DIR)
+
+# The copy goes next to the project, so that a Jupyter kernel started from it finds the project in its current folder.
+# It is not made when $(WAREHOUSE_DIR) is missing, because marimo would create the folder and 'ldp demo' refuses a
+# non-empty $(DEMO_DIR) that it did not create.
+notebook-ipynb:
+	@test -d "$(WAREHOUSE_DIR)" || \
+		{ echo 'No project in $(WAREHOUSE_DIR). Build it as examples/restaurant/README.md says, or pass WAREHOUSE_DIR=<folder>.' >&2; exit 1; }
+	@$(PY) -c "import marimo, altair, nbformat" 2>/dev/null || \
+		{ echo 'marimo, Altair and nbformat are not all installed. Install them: $(NOTEBOOK_HINT) nbformat' >&2; exit 1; }
+	$(PY) -m marimo export ipynb $(CHURN_NOTEBOOK) -o $(WAREHOUSE_DIR)/churn.ipynb -f
 
 # ------------------------------------------------------------------------------
 # Packaging
