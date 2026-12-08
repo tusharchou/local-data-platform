@@ -1,0 +1,18 @@
+{
+  "identifier": "churn_training",
+  "who": "customer insights",
+  "what": "what was known about each guest who ordered in one month, whether they did not order in the next, and which split they are in, for training a churn model",
+  "metadata": {
+    "insight": {
+      "template": "churn_training",
+      "inputs": {"events": "../config/orders.json"},
+      "params": {"entity": "customer_id", "time": "order_ts", "grain": "month", "test_percent": 20, "seed": "ldp"}
+    },
+    "docs": {"owner": "customer insights"},
+    "target": {
+      "name": "churn_training",
+      "format": "ICEBERG",
+      "catalog": {"identifier": "gold", "warehouse_path": "../warehouse"}
+    }
+  }
+}

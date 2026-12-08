@@ -713,8 +713,8 @@ def test_a_config_that_names_a_template_that_is_not_there_is_told_which_ones_are
     load_events(tmp_path)
     path = insight(tmp_path, "churm")
 
-    with pytest.raises(ConfigError, match=r"The templates are activity, churn, funnel, reply_rate, retention, "
-                                          r"sessions\. Did you mean 'churn'\?"):
+    with pytest.raises(ConfigError, match=r"The templates are activity, churn, churn_training, funnel, reply_rate, "
+                                          r"retention, sessions\. Did you mean 'churn'\?"):
         Config.from_json(path)
 
 

@@ -1042,6 +1042,18 @@ ldp run insights/monthly_activity.json
   data, with the columns `cohort`, `periods_since`, `cohort_size`, `active_entities` and `retention_rate`, and it has to
   pass seven checks. A period in which no entity of the cohort was active has a row with 0, so an entity that comes back
   later shows in the period it comes back. The latest period has no row.
+- **The `churn_training` template** makes a training set for churn. It has a row for each period and each entity that was
+  active in the period before it, and the period of a row is its point in time, the column `as_of`. The features
+  `events_last_period`, `events_total`, `active_periods`, `periods_since_first` and `days_since_last_event` are worked
+  out from the events before `as_of` and never from one on or after it, and the label `churned` is 1 when the entity was
+  not active in the period that starts at `as_of`. The column `split` is `test` for `test_percent` out of every 100
+  entities, which is 20 unless the config gives another number from 1 to 99, and `train` for the others. It comes from
+  the md5 of the entity and of `seed`, which is `ldp` unless the config gives another text. So it is the same for every
+  row of an entity, it does not change when events or entities are added, and no entity is in both splits. The table has
+  to pass ten checks. It leaves out the first and the latest period as `churn` does, so a period has as many rows as
+  `churn` has `entities_at_start` for it, and as many of them have `churned` 1 as `churn` has `churned`. A later run
+  makes the table again from all the events, and [`ldp datasets pin`](#reproducible-datasets-and-robotics) keeps one
+  version of it, for example the rows with `--filter "split = 'train'"`.
 - **The `sessions` template** groups the events of each entity into sessions. A session is a run of events in which no
   two events that follow each other are more than `gap_minutes` apart, and `gap_minutes` is 30 unless the config gives
   another number from 1 to 525600. An event that comes after exactly `gap_minutes` is still in the session. `types`
@@ -1067,9 +1079,10 @@ ldp run insights/monthly_activity.json
   refused. The table has a row for each period in which a message was sent, with the columns `period`, `messages`,
   `replied`, `reply_rate`, `median_minutes_to_reply` and `complete`, and it has to pass seven checks. `complete` is false
   for the period of the latest event, and for a period with a message whose time to reply had not run out at that event.
-- **The restaurant example** has five configs in `examples/restaurant/insights`. The `churn` and `retention` configs read
-  the orders, and the `sessions`, `funnel` and `reply_rate` configs read the app events. Its README runs
-  [the first two](examples/restaurant/README.md#the-churn-and-the-cohorts-as-insights) and
+- **The restaurant example** has six configs in `examples/restaurant/insights`. The `churn`, `retention` and
+  `churn_training` configs read the orders, and the `sessions`, `funnel` and `reply_rate` configs read the app events.
+  Its README runs [the first two](examples/restaurant/README.md#the-churn-and-the-cohorts-as-insights),
+  [the training set](examples/restaurant/README.md#the-churn-training-set-as-an-insight) and
   [the other three](examples/restaurant/README.md#the-sessions-the-funnel-and-the-replies-as-insights).
 - **A value is never pasted into the SQL.** A parameter has a kind. A column is written as a quoted identifier, a choice
   and a string as string literals, a list of strings as a list of string literals, and a number or a flag from its own
