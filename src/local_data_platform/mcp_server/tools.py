@@ -1,4 +1,4 @@
-"""The eight read-only tools the MCP server exposes, as plain Python.
+"""The nine read-only tools the MCP server exposes, as plain Python.
 
 :class:`LakeTools` holds the discovered tables, the DuckDB sandbox and the audit log.
 Each tool is a method returning a JSON-ready dict; :meth:`LakeTools.call` validates the
@@ -11,6 +11,8 @@ MCP results, so everything here can be used and tested without the ``mcp`` SDK.
   latest ``_ldp`` run and quality status.
 * ``query(sql, max_rows)``: rows of one read-only ``SELECT``/``WITH`` query, capped and timed out.
 * ``sample_rows(table, n)``: the first ``n`` rows in scan order.
+* ``profile_table(table)``: for each column its type, the percentage of nulls, the approximate number of distinct
+  values, the smallest and the largest value, the mean and the quartiles, from DuckDB's ``SUMMARIZE`` in the sandbox.
 * ``table_history(table)``: snapshots newest first, with operations, record counts and ``ldp.*``
   properties.
 * ``get_dataset(name)``: the latest pinned version of a dataset (needs
@@ -51,7 +53,9 @@ from local_data_platform.logger import get_logger
 
 from .audit import AuditLog, AuditRecord, iceberg_audit_sink
 from .discovery import Discovery, ExposedTable, discover_tables, redact
-from .errors import DatasetNotFound, InvalidArguments, TableNotAllowed, ToolError
+from local_data_platform.table_profile import profile_relation
+
+from .errors import DatasetNotFound, InvalidArguments, QueryFailed, QueryTimeout, TableNotAllowed, ToolError
 from .sandbox import DuckDBSandbox, QueryResult
 from .sla import sla_status
 
@@ -69,8 +73,8 @@ MAX_CELL_CHARS = 4096
 """Longer strings (and base64 of longer binaries) in results are cut to this many characters."""
 RECENT_SNAPSHOTS = 10
 _DATASET_DIR_PARAMS = ("warehouse", "warehouse_path", "root", "base_dir", "path")
-_TOOL_NAMES = ("list_tables", "describe_table", "query", "sample_rows", "table_history", "get_dataset",
-               "list_metrics", "query_metric")
+_TOOL_NAMES = ("list_tables", "describe_table", "query", "sample_rows", "profile_table", "table_history",
+               "get_dataset", "list_metrics", "query_metric")
 
 
 # ---------------------------------------------------------------------- JSON
@@ -311,7 +315,7 @@ class LakeTools:
     # ------------------------------------------------------------------ specs
 
     def tool_specs(self) -> list[ToolSpec]:
-        """The eight tools with argument schemas that reflect this server's limits."""
+        """The nine tools with argument schemas that reflect this server's limits."""
         names_arg = {"type": "array", "items": {"type": "string"}}
         table_arg = {"type": "string", "description": "A table identifier from list_tables, e.g. 'demo.rides'."}
         return [
@@ -347,6 +351,16 @@ class LakeTools:
                          "n": {"type": "integer", "minimum": 1, "maximum": self.max_rows,
                                "description": f"Rows to return (default {min(DEFAULT_SAMPLE_ROWS, self.max_rows)})."}},
                       "required": ["table"], "additionalProperties": False}),
+            ToolSpec("profile_table", "Profile a table",
+                     f"Show what each column of a table holds, to know the data before you write SQL for it. For every "
+                     f"column it gives the type, the percentage of nulls (null_percent), the approximate number of "
+                     f"distinct values (approx_distinct), the smallest and the largest value (min, max), the mean and "
+                     f"the quartiles (q25, q50, q75), which DuckDB's SUMMARIZE works out over the whole table. The "
+                     f"distinct count and the quartiles are estimates, and a column that has no mean or no quartiles, "
+                     f"such as text, has null for them. At most {self.max_rows} columns are returned and the profile "
+                     f"is stopped after {self.timeout_s:g} seconds.",
+                     {"type": "object", "properties": {"table": table_arg}, "required": ["table"],
+                      "additionalProperties": False}),
             ToolSpec("table_history", "Show table history",
                      "List a table's snapshots newest first: when each was committed, the operation, records added, "
                      "deleted and in total, whether it is on the main branch, and LDP run properties.",
@@ -397,8 +411,8 @@ class LakeTools:
         """Server instructions shown to the agent at connect time."""
         scope = f" of the {self.discovery.layer} layer" if self.discovery.layer else ""
         return (f"Read-only access to {len(self._tables)} Apache Iceberg tables{scope} through DuckDB. Start with "
-                f"list_tables, which says what each table means and who owns it, then describe_table or sample_rows. "
-                f"query runs one SELECT or WITH statement (DuckDB "
+                f"list_tables, which says what each table means and who owns it, then describe_table, sample_rows or "
+                f"profile_table, which shows what each column holds. query runs one SELECT or WITH statement (DuckDB "
                 f"dialect), returns at most {self.max_rows} rows and stops after {self.timeout_s:g} seconds. For "
                 f"time travel on a table whose access is 'native', query iceberg_scan('<metadata_location from "
                 f"describe_table>', snapshot_from_id => <snapshot_id from table_history>). For a business number such "
@@ -441,7 +455,7 @@ class LakeTools:
     def _audit(self, tool: str, args: Mapping[str, Any], outcome: ToolOutcome, started: float) -> None:
         sql = args.get("sql") if isinstance(args.get("sql"), str) else None
         table = args.get("table") if isinstance(args.get("table"), str) else None
-        if outcome.ok and tool == "query_metric":
+        if outcome.ok and tool in ("query_metric", "profile_table"):
             sql, table = outcome.data.get("sql"), outcome.data.get("table")
         scalars = {key: (value[:1000] if isinstance(value, str) else value) for key, value in args.items()
                    if key not in ("sql", "table") and (value is None or isinstance(value, (str, int, float, bool)))}
@@ -450,6 +464,8 @@ class LakeTools:
                         if all(isinstance(item, (str, int, float, bool)) for item in value)})
         rows = outcome.data.get("row_count") if outcome.ok else None
         truncated = outcome.data.get("truncated") if outcome.ok and "row_count" in outcome.data else None
+        if outcome.ok and tool == "profile_table":
+            rows = len(outcome.data["columns"])  # its row_count is the rows of the table, and it returns one per column
         record = AuditRecord(tool=f"{self.tool_prefix}{tool}"[:200], status=outcome.status,
                              duration_ms=round((time.perf_counter() - started) * 1000, 3), sql=sql, table=table,
                              arguments=scalars, rows=rows, truncated=truncated, error=outcome.error)
@@ -615,6 +631,26 @@ class LakeTools:
         stale = self.sandbox.refresh(timeout_s=self.timeout_s)
         payload = result_payload(self.sandbox.sample(exposed.identifier, cap, timeout_s=self.timeout_s), cap)
         return {"table": exposed.identifier, **payload, "stale_tables": stale}
+
+    def profile_table(self, table: str) -> dict[str, Any]:
+        """What each column of a table holds, from ``SUMMARIZE`` in the sandbox. One timeout covers the whole call."""
+        exposed = self._resolve(table)
+        stale = self.sandbox.refresh(timeout_s=self.timeout_s)
+        deadline = time.monotonic() + self.timeout_s
+
+        def run(sql: str) -> tuple[Any, bool]:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise QueryTimeout(f"the profile ran longer than the {self.timeout_s:g}s timeout and was stopped")
+            result = self.sandbox.query(sql, max_rows=self.max_rows, timeout_s=left)
+            return result.table, result.truncated
+
+        sql_name = self.sandbox.sql_name(exposed.identifier)
+        profile = profile_relation(run, sql_name, failure=QueryFailed)
+        return jsonable({"table": exposed.identifier, "sql_name": sql_name,
+                         "snapshot_id": self.sandbox.snapshot_of(exposed.identifier), **profile.as_dict(),
+                         "truncated": profile.truncated, "max_rows": self.max_rows, "sql": profile.sql,
+                         "stale_tables": stale})
 
     def table_history(self, table: str, limit: int | None = None) -> dict[str, Any]:
         """Snapshots newest first, and the table's branches and tags."""

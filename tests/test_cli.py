@@ -20,6 +20,7 @@ from local_data_platform.exceptions import EngineNotFound
 from local_data_platform.format.iceberg import Iceberg
 from local_data_platform.format.iceberg.commit import commit_log, staged_branches
 from local_data_platform.logger import PACKAGE_LOGGER
+from tests.support import near
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CATALOG = {"identifier": "ns", "warehouse_path": "wh"}
@@ -63,7 +64,9 @@ def test_no_command_prints_help_and_fails(capsys):
 
 @pytest.mark.parametrize("argv", [["frobnicate"], ["run"], ["run", "x.json", "--mode", "merge"],
                                   ["run", "x.json", "--run-id", "r", "--attempt", "0"],
-                                  ["query", "x.json"], ["demo", "--rows", "0"]])
+                                  ["query", "x.json"], ["demo", "--rows", "0"], ["profile"],
+                                  ["profile", "x.json", "--snapshot", "1", "--dataset", "a@v1"],
+                                  ["profile", "x.json", "--snapshot", "first"]])
 def test_usage_errors_exit_one(argv, capsys):
     assert main(argv) == 1
     assert "usage: ldp" in capsys.readouterr().err
@@ -442,7 +445,7 @@ def test_snapshots_of_a_table_that_does_not_exist_fails(config_path, capsys):
     assert "does not exist" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("command", [["snapshots"], ["query", "SELECT 1"]])
+@pytest.mark.parametrize("command", [["snapshots"], ["query", "SELECT 1"], ["profile"]])
 def test_reads_on_a_missing_warehouse_fail_without_creating_a_catalog(config_path, capsys, command):
     argv = [command[0], str(config_path), *command[1:]]
     assert main(argv) == 1
@@ -538,6 +541,259 @@ def test_query_without_duckdb_prints_the_install_hint(config_path, capsys, monke
     capsys.readouterr()
     monkeypatch.setattr(duckdb_engine, "_import_duckdb", missing)
     assert main(["query", str(config_path), "SELECT 1"]) == 1
+    assert 'pip install "local-data-platform[duckdb]"' in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------- ldp profile
+
+
+PROFILE_HEADER = ["column", "type", "null_percent", "approx_distinct", "min", "max", "mean", "q25", "q50", "q75"]
+
+
+def _people(first_id: int, n: int) -> pa.Table:
+    """``n`` people from ``first_id``. A city is missing for every fourth id and a score for every fifth."""
+    ids = list(range(first_id, first_id + n))
+    return pa.table({"id": pa.array(ids, pa.int64()),
+                     "city": pa.array([None if i % 4 == 0 else ("BKK", "LDN", "NYC")[i % 3] for i in ids], pa.string()),
+                     "score": pa.array([None if i % 5 == 0 else i * 1.5 for i in ids], pa.float64())})
+
+
+def _profiled(folder: Path, n: int = 8) -> Path:
+    """A config over the Iceberg table ``ns.rides`` of ``n`` people, written without ``ldp run``."""
+    _table(folder).put(_people(1, n))
+    return _config(folder)
+
+
+def _profile_json(path: Path, capsys, *flags: str) -> dict:
+    capsys.readouterr()
+    assert main(["profile", str(path), *flags, "--json"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _profile_row(out: str, column: str) -> list[str]:
+    return next(line.split() for line in out.splitlines() if line.split()[:1] == [column])
+
+
+def test_profile_prints_one_row_for_each_column_of_a_table_that_ldp_run_loaded(config_path, capsys):
+    main(["run", str(config_path)])
+    capsys.readouterr()
+
+    assert main(["profile", str(config_path)]) == 0
+
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    snapshot = _table(config_path.parent).table().current_snapshot().snapshot_id
+    assert lines[0] == f"Profile of Iceberg table ns.rides at snapshot {snapshot}, 6 rows, 4 columns"
+    assert lines[1].split() == PROFILE_HEADER
+    assert [line.split()[0] for line in lines[3:7]] == ["ride_id", "city", "fare", "pickup_ts"]
+    assert lines[-2:] == ["(4 rows)", "approx_distinct and the quartiles are estimates."]
+    ride_id, city = _profile_row(out, "ride_id"), _profile_row(out, "city")
+    assert ride_id[:3] == ["ride_id", "BIGINT", "0.00"] and ride_id[4:7] == ["1", "6", "3.5"]
+    assert city[:3] == ["city", "VARCHAR", "0.00"] and city[4:] == ["BKK", "NYC", "-", "-", "-", "-"]
+
+
+def test_profile_json_has_the_figures_that_plain_python_computes_and_nothing_else_on_stdout(tmp_path, capsys):
+    path = _profiled(tmp_path)
+    people = _people(1, 8).to_pylist()
+    snapshot = _table(tmp_path).table().current_snapshot().snapshot_id
+
+    data = _profile_json(path, capsys)
+
+    assert list(data) == ["table", "snapshot_id", "dataset", "row_count", "columns", "note"]
+    assert (data["table"], data["snapshot_id"], data["dataset"], data["row_count"]) == ("ns.rides", snapshot, None, 8)
+    assert "estimates" in data["note"]
+    assert [list(column) for column in data["columns"]] == [[*PROFILE_HEADER, "error"]] * 3
+    id_, city, score = data["columns"]
+    cities = [row["city"] for row in people if row["city"] is not None]
+    scores = [row["score"] for row in people if row["score"] is not None]
+    assert (id_["column"], id_["type"], id_["null_percent"], id_["min"], id_["max"]) == ("id", "BIGINT", 0.0, "1", "8")
+    assert float(id_["mean"]) == pytest.approx(4.5) and near(id_["approx_distinct"], 8)
+    assert (city["column"], city["type"], city["null_percent"]) == ("city", "VARCHAR", 25.0)
+    assert (city["min"], city["max"], city["mean"], city["q50"]) == (min(cities), max(cities), None, None)
+    assert near(city["approx_distinct"], len(set(cities)))
+    assert (score["type"], score["null_percent"], score["min"], score["max"]) == ("DOUBLE", 12.5, "1.5", "12.0")
+    assert float(score["mean"]) == pytest.approx(sum(scores) / len(scores)) and near(score["approx_distinct"], 7)
+    quartiles = [float(score[key]) for key in ("q25", "q50", "q75")]
+    assert quartiles == sorted(quartiles)
+    assert min(scores) <= float(score["q25"]) and float(score["q75"]) <= max(scores)
+    assert all(column["error"] is None for column in data["columns"])
+    assert main(["profile", str(path), "--json"]) == 0
+    raw = capsys.readouterr().out
+    assert raw.startswith(f'{{\n  "table": "ns.rides",\n  "snapshot_id": {snapshot},\n  "dataset": null,\n')
+    assert raw.endswith("}\n")
+
+
+def test_profile_text_shows_the_same_figures_as_the_json(tmp_path, capsys):
+    path = _profiled(tmp_path)
+    data = _profile_json(path, capsys)
+
+    assert main(["profile", str(path)]) == 0
+
+    out = capsys.readouterr().out
+    for column in data["columns"]:
+        row = _profile_row(out, column["column"])
+        shown = [column[key] if column[key] is not None else "-" for key in PROFILE_HEADER[1:]]
+        shown[1] = f"{column['null_percent']:.2f}"
+        assert row[1:] == [str(value) for value in shown]
+    assert "8 rows, 3 columns" in out.splitlines()[0]
+
+
+def test_profile_snapshot_profiles_an_earlier_snapshot(tmp_path, capsys):
+    path = _profiled(tmp_path, n=8)
+    first = _table(tmp_path).table().current_snapshot().snapshot_id
+    _table(tmp_path).put(_people(9, 4), mode="append")
+    second = _table(tmp_path).table().current_snapshot().snapshot_id
+
+    now = _profile_json(path, capsys)
+    before = _profile_json(path, capsys, "--snapshot", str(first))
+
+    assert (now["snapshot_id"], now["row_count"], now["columns"][0]["max"]) == (second, 12, "12")
+    assert (before["snapshot_id"], before["row_count"], before["columns"][0]["max"]) == (first, 8, "8")
+    assert main(["profile", str(path), "--snapshot", str(first)]) == 0
+    assert f"at snapshot {first}, 8 rows, 3 columns" in capsys.readouterr().out.splitlines()[0]
+
+
+def test_profile_dataset_profiles_the_pinned_rows_and_not_the_table_as_it_is_now(tmp_path, capsys):
+    path = _profiled(tmp_path, n=8)
+    pinned = _table(tmp_path).table().current_snapshot().snapshot_id
+    assert main(["datasets", "pin", str(path), "recent", "--filter", "id > 4"]) == 0
+    _table(tmp_path).put(_people(9, 4), mode="append")
+    capsys.readouterr()
+
+    data = _profile_json(path, capsys, "--dataset", "recent@v1")
+
+    assert (data["dataset"], data["table"]) == ("recent@v1", "ns.rides")
+    assert (data["snapshot_id"], data["row_count"]) == (pinned, 4)
+    assert (data["columns"][0]["min"], data["columns"][0]["max"]) == ("5", "8")
+    latest = _profile_json(path, capsys, "--dataset", "recent")  # no number means the latest version
+    assert latest["dataset"] == "recent@v1"
+    assert _profile_json(path, capsys)["row_count"] == 12  # the table itself has moved on
+    assert main(["profile", str(path), "--dataset", "recent@v1"]) == 0
+    heading = capsys.readouterr().out.splitlines()[0]
+    assert heading == (f"Profile of dataset recent@v1, 4 rows, 3 columns, from ns.rides at snapshot {pinned}, "
+                       "the rows where id > 4")
+
+
+def test_profile_dataset_takes_its_table_and_rows_from_the_dataset_and_only_the_warehouse_from_the_config(
+        tmp_path, capsys):
+    path = _profiled(tmp_path, n=8)
+    assert main(["datasets", "pin", str(path), "rides_set"]) == 0
+    Iceberg("other", CATALOG, base_dir=tmp_path).put(pa.table({"name": ["a", "b"]}))  # ns.other, in the same warehouse
+    other = tmp_path / "other.json"
+    other.write_text(path.read_text().replace('"name": "rides", "format": "ICEBERG"',
+                                              '"name": "other", "format": "ICEBERG"'))
+
+    data = _profile_json(other, capsys, "--dataset", "rides_set@v1")
+
+    assert (data["table"], data["dataset"], data["row_count"]) == ("ns.rides", "rides_set@v1", 8)
+    assert [column["column"] for column in data["columns"]] == ["id", "city", "score"]
+    assert _profile_json(other, capsys)["table"] == "ns.other"  # without --dataset the config's own table
+    assert main(["profile", str(other), "--dataset", "rides_set@v1"]) == 0
+    assert " from ns.rides at snapshot " in capsys.readouterr().out.splitlines()[0]
+
+
+def test_profile_of_a_table_that_has_no_snapshot_yet_has_no_rows(tmp_path, capsys):
+    path = _config(tmp_path)
+    schema = pa.schema([("id", pa.int64()), ("city", pa.string())])
+    _table(tmp_path).catalog.create_table("ns.rides", schema=schema)
+
+    data = _profile_json(path, capsys)
+
+    assert (data["snapshot_id"], data["row_count"]) == (None, 0)
+    assert [(column["column"], column["type"], column["null_percent"], column["approx_distinct"], column["min"])
+            for column in data["columns"]] == [("id", "BIGINT", None, 0, None), ("city", "VARCHAR", None, 0, None)]
+    assert main(["profile", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == "Profile of Iceberg table ns.rides which has no snapshot yet, 0 rows, 2 columns"
+    assert _profile_row(out, "id") == ["id", "BIGINT", "-", "0", "-", "-", "-", "-", "-", "-"]
+
+
+def test_profile_of_a_table_whose_rows_were_all_deleted_has_no_rows_in_its_snapshot(tmp_path, capsys):
+    path = _profiled(tmp_path, n=3)
+    _table(tmp_path).table().delete(delete_filter="id > 0")
+    emptied = _table(tmp_path).table().current_snapshot().snapshot_id
+
+    data = _profile_json(path, capsys)
+
+    assert (data["snapshot_id"], data["row_count"]) == (emptied, 0)
+    assert [column["type"] for column in data["columns"]] == ["BIGINT", "VARCHAR", "DOUBLE"]
+    assert all(column["min"] is None and column["approx_distinct"] == 0 for column in data["columns"])
+
+
+def test_profile_names_a_column_that_duckdb_cannot_summarize_and_still_profiles_the_others(tmp_path, capsys):
+    import duckdb
+
+    _table(tmp_path).put(pa.table({"id": pa.array([1, 2, 3, 4], pa.int64()),
+                                   "x": pa.array([1.5, float("nan"), None, 4.0], pa.float64())}))
+    path = _config(tmp_path)
+
+    data = _profile_json(path, capsys)
+
+    by_name = {column["column"]: column for column in data["columns"]}
+    assert data["row_count"] == 4 and by_name["id"]["error"] is None and by_name["id"]["max"] == "4"
+    assert main(["profile", str(path)]) == 0
+    out = capsys.readouterr().out
+    if int(duckdb.__version__.split(".")[0]) < 2:  # DuckDB 1.x stops on NaN while it works out the standard deviation
+        assert "STDDEV_SAMP is out of range" in by_name["x"]["error"] and by_name["x"]["min"] is None
+        assert _profile_row(out, "x")[:3] == ["x", "DOUBLE", "-"]
+        assert any(line.startswith("x could not be summarized: ") and "NaN, infinity" in line
+                   for line in out.splitlines())
+    else:
+        assert by_name["x"]["error"] is None and (by_name["x"]["min"], by_name["x"]["max"]) == ("1.5", "nan")
+        assert "could not be summarized" not in out
+
+
+def test_profile_writes_nothing(tmp_path, capsys):
+    path = _profiled(tmp_path)
+    assert main(["datasets", "pin", str(path), "all"]) == 0
+    capsys.readouterr()
+
+    def files() -> dict[str, bytes]:
+        found = sorted(item for item in tmp_path.rglob("*") if item.is_file())
+        return {str(item.relative_to(tmp_path)): item.read_bytes() for item in found}
+
+    before = files()
+    snapshot = str(_table(tmp_path).snapshots()[0]["snapshot_id"])
+    for flags in ([], ["--json"], ["--dataset", "all@v1"], ["--snapshot", snapshot]):
+        assert main(["profile", str(path), *flags]) == 0
+    capsys.readouterr()
+
+    assert files() == before
+
+
+@pytest.mark.parametrize("flags, message", [
+    (["--snapshot", "12345"], "Snapshot 12345 not found in Iceberg table ns.rides; known snapshots: ["),
+    (["--dataset", "nope@v1"], "dataset 'nope' has no versions in "),
+    (["--dataset", "recent@v9"], "dataset 'recent' has no version 9; versions: [1]"),
+    (["--dataset", "recent@vx"], "expected '<name>@v<N>', got recent@vx"),
+])
+def test_profile_errors_are_one_friendly_line_and_exit_one(tmp_path, capsys, flags, message):
+    path = _profiled(tmp_path)
+    assert main(["datasets", "pin", str(path), "recent"]) == 0
+    capsys.readouterr()
+
+    assert main(["profile", str(path), *flags]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.startswith(f"ldp: error: {message}")
+    assert captured.err.count("\n") == 1 and "Traceback" not in captured.err
+
+
+def test_profile_needs_an_iceberg_table(tmp_path, capsys):
+    path = _config(tmp_path, target={"name": "out", "format": "PARQUET", "path": "out.parquet"})
+    assert main(["profile", str(path)]) == 1
+    assert "has no Iceberg table" in capsys.readouterr().err
+
+
+def test_profile_without_duckdb_prints_the_install_hint(tmp_path, capsys, monkeypatch):
+    import local_data_platform.engine.duckdb as duckdb_engine
+
+    def missing():
+        raise EngineNotFound(f"The DuckDB engine needs duckdb. Install it with: {duckdb_engine.INSTALL_HINT}")
+
+    path = _profiled(tmp_path)
+    monkeypatch.setattr(duckdb_engine, "_import_duckdb", missing)
+    assert main(["profile", str(path)]) == 1
     assert 'pip install "local-data-platform[duckdb]"' in capsys.readouterr().err
 
 
@@ -683,7 +939,7 @@ def test_verbose_works_before_or_after_a_module_command(config_path, capsys):
 SQL_CATALOG = {"type": "sql", "uri": "sqlite:///lake/catalog.db", "warehouse": "lake/wh", "namespace": "demo"}
 
 
-@pytest.mark.parametrize("command", [["snapshots"], ["query", "SELECT 1"], ["commits"], ["maintain"],
+@pytest.mark.parametrize("command", [["snapshots"], ["query", "SELECT 1"], ["profile"], ["commits"], ["maintain"],
                                      ["datasets", "pin", "@", "v"]])
 def test_reads_on_a_missing_sql_catalog_fail_without_creating_it(tmp_path, capsys, command):
     path = _config(tmp_path, target={"name": "rides", "format": "ICEBERG", "catalog": SQL_CATALOG,

@@ -101,11 +101,11 @@ def add_cli(subparsers: Any, parents: Sequence[argparse.ArgumentParser] = ()) ->
         COMMAND, parents=list(parents),
         help="serve Iceberg tables read-only to AI agents over MCP (stdio)",
         description="Run a read-only Model Context Protocol server over stdio. It exposes list_tables, "
-                    "describe_table, query, sample_rows, table_history, get_dataset, list_metrics and query_metric, "
-                    "runs SQL in a locked-down DuckDB, and audits every call. list_tables says what each table means, "
-                    "who owns it, its layer and its grain, and --layer gold serves only the gold tables. The metrics "
-                    "files of the --config folders define the metrics that list_metrics lists and query_metric "
-                    "computes from the current release. Needs the mcp and duckdb extras: "
+                    "describe_table, query, sample_rows, profile_table, table_history, get_dataset, list_metrics and "
+                    "query_metric, runs SQL in a locked-down DuckDB, and audits every call. list_tables says what "
+                    "each table means, who owns it, its layer and its grain, and --layer gold serves only the gold "
+                    "tables. The metrics files of the --config folders define the metrics that list_metrics lists and "
+                    "query_metric computes from the current release. Needs the mcp and duckdb extras: "
                     'pip install "local-data-platform[mcp,duckdb]".')
     return add_arguments(parser, verbose=not parents)
 

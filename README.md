@@ -95,7 +95,7 @@ More demos, each one a `make` target (see [Development](#development)):
 
 | Extra | Adds | You need it for |
 |---|---|---|
-| `duckdb` | DuckDB | SQL over Iceberg tables (`DuckDBEngine`, `ldp query`, the demo's SQL step) |
+| `duckdb` | DuckDB | SQL over Iceberg tables (`DuckDBEngine`, `ldp query`, `ldp profile`, the demo's SQL step) |
 | `mcp` | The MCP SDK and DuckDB | The read-only MCP server for agents (`ldp mcp`) |
 | `s3` | boto3 | SigV4-signed REST catalogs on AWS, such as S3 Tables. `s3://` IO itself needs nothing extra: pyarrow does it |
 | `glue` | `pyiceberg[glue]` (boto3) | The AWS Glue catalog |
@@ -201,6 +201,10 @@ ldp query rides.json "SELECT count(*) FROM rides" --snapshot 4437   # an older s
 ldp query rides.json "SELECT count(*) FROM rides" --as-of "2026-07-31 23:59:59"   # the newest snapshot at or before that time (UTC)
 ldp query config/ "SELECT o.id FROM raw.orders o JOIN raw.customers c ON c.id = o.id"   # a folder of configs: every table, joinable
 ldp query config/ "SELECT count(*) FROM gold.daily_sales" --release r2   # the gold tables as release r2 names them
+ldp profile rides.json                           # what each column holds, from DuckDB's SUMMARIZE
+ldp profile rides.json --snapshot 4437           # an older snapshot, from ldp snapshots
+ldp profile rides.json --dataset churn_train@v1  # the rows that a pinned dataset version holds
+ldp profile rides.json --json                    # the same as JSON on stdout, for scripts
 ldp demo --workdir /tmp/ldp_demo                 # also --rows N (default 1000) and --seed N (default 42)
 ```
 
@@ -216,6 +220,19 @@ always did. A window is `START/END`, or `yesterday`, `last-week` (the last full 
 counted in the time zone of the config, and `ldp run` prints the window it stands for. What a window reads, and how a
 config says so, is in [Windows](#windows).
 
+`ldp profile CONFIG` shows what each column of a table holds before you write SQL for it. It prints one row for each
+column with the type, the percentage of nulls, the approximate number of distinct values, the smallest and the largest
+value, the mean and the quartiles, which DuckDB's `SUMMARIZE` works out. `--json` prints the same as JSON, and
+`--snapshot ID` profiles an earlier snapshot. `--dataset NAME@vN` profiles the rows that a
+[pinned dataset](#reproducible-datasets-and-robotics) version holds, and not the table as it is now. The distinct count
+and the quartiles are estimates, so read the distinct count as roughly how many. DuckDB's estimate can be higher than
+the number of rows, as 1232 is for the integers 1 to 1000 on DuckDB 1.5.6, so the profile cuts it to the number of
+rows. The smallest and the largest value, the mean and the quartiles are text, as DuckDB prints them, so a date, a
+decimal or a number of nineteen digits keeps every digit. DuckDB 1.1.0 and 1.5.6 stop with `STDDEV_SAMP is out of range`
+on a column of floating point numbers that holds NaN, infinity or numbers too large to square, and DuckDB 2.0.1 does
+not. The profile then names the column that failed and goes on with the others. An agent gets the same profile from the
+`profile_table` tool of [`ldp mcp`](#mcp-server-for-agents).
+
 Every command follows one exit-code table.
 
 | Exit | Meaning |
@@ -227,7 +244,7 @@ Every command follows one exit-code table.
 
 A scheduler retries a run that exits with 1, because the cause may pass, and never retries one that exits with 3,
 because the data has to change first. Add `-v` to see a traceback. The commands
-that read a table (`snapshots`, `query`, `commits`, `maintain`, `datasets pin`, `catalog test`) fail
+that read a table (`snapshots`, `query`, `profile`, `commits`, `maintain`, `datasets pin`, `catalog test`) fail
 without creating anything when the config's catalog is a SQLite file that doesn't exist yet (a
 `local` catalog, or `sql` on SQLite). `ldp run`, `ldp snapshots` and `ldp query` also work with the
 other [catalog types](#catalogs-and-object-storage); they have been run against `sql` (SQLite) and
@@ -1712,6 +1729,7 @@ on stdio and read-only. Install the `mcp` extra, then point your MCP client at `
 | `describe_table(table)` | Schema, partition spec, row count, snapshots, the latest `_ldp` run and quality status, and freshness |
 | `query(sql, max_rows)` | The result of one read-only SQL statement |
 | `sample_rows(table, n)` | A sample of rows |
+| `profile_table(table)` | What each column holds, which is its type, the percentage of nulls, the approximate number of distinct values, the smallest and the largest value, the mean and the quartiles |
 | `table_history(table)` | The table's snapshot history |
 | `get_dataset(name)` | A pinned dataset version |
 | `list_metrics()` | The metrics that the `metrics.json` files of the `--config` folders define, each with what it means, its owner, format, table, dimensions and grains |

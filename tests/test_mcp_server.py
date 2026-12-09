@@ -1,7 +1,7 @@
 """The read-only MCP server (``local_data_platform.mcp_server``, contract C6).
 
 Covers the statement guard, the locked-down DuckDB sandbox (every setting checked for its
-effect, not just its value), table discovery and the allowlist, the eight tools, the audit
+effect, not just its value), table discovery and the allowlist, the nine tools, the audit
 log, the MCP protocol through the SDK's in-process client, the ``ldp mcp`` CLI hook, and
 the scripted stdio client in ``examples/agent_client.py``.
 
@@ -52,11 +52,13 @@ from local_data_platform.mcp_server.discovery import (  # noqa: E402
 )
 from local_data_platform.mcp_server.guard import first_keyword  # noqa: E402
 from local_data_platform.mcp_server.sandbox import DuckDBSandbox, local_path  # noqa: E402
-from tests.support import add_nan_table  # noqa: E402
+from local_data_platform.table_profile import PROFILE_FIELDS, summarize_sql  # noqa: E402
+from tests.conftest import BASE_TS  # noqa: E402
+from tests.support import add_nan_table, near  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TOOL_NAMES = ["describe_table", "get_dataset", "list_metrics", "list_tables", "query", "query_metric", "sample_rows",
-              "table_history"]
+TOOL_NAMES = ["describe_table", "get_dataset", "list_metrics", "list_tables", "profile_table", "query", "query_metric",
+              "sample_rows", "table_history"]
 SECRET_VALUE = "hunter2-do-not-leak"
 
 
@@ -551,6 +553,22 @@ def test_a_failed_refresh_is_reported_stale(tools, lake, make_table, monkeypatch
     assert data["rows"] == [[9]] and data["stale_tables"] == []
 
 
+def test_profile_table_sees_a_new_commit_and_reports_a_table_that_would_not_load(tools, lake, make_table, monkeypatch):
+    assert _ok(tools, "profile_table", table="demo.rides")["row_count"] == 6
+
+    def failing_load(table):  # a catalog that cannot load the table
+        raise OSError("catalog unreachable")
+
+    monkeypatch.setattr(ExposedTable, "load", failing_load)
+    lake.rides.put(make_table(n=3, start_id=100))
+    data = _ok(tools, "profile_table", table="demo.rides")
+    assert data["row_count"] == 6 and data["stale_tables"] == ["demo.rides"]
+    monkeypatch.undo()
+    data = _ok(tools, "profile_table", table="demo.rides")
+    assert data["row_count"] == 9 and data["stale_tables"] == []
+    assert data["snapshot_id"] == lake.rides.table().current_snapshot().snapshot_id
+
+
 # ---------------------------------------------------------------------- discovery and allowlist
 
 
@@ -562,6 +580,11 @@ def test_allowlist_hides_other_tables(tools, lake):
     assert hidden.data["error"]["type"] == missing.data["error"]["type"] == "TableNotAllowed"
     assert hidden.error.replace("demo.secret", "X") == missing.error.replace("demo.does_not_exist", "X")
     assert _refused(tools, "sample_rows", table="demo.secret").status == "rejected"
+    hidden_profile = _refused(tools, "profile_table", table="demo.secret")
+    missing_profile = _refused(tools, "profile_table", table="demo.does_not_exist")
+    assert hidden_profile.data["error"]["type"] == missing_profile.data["error"]["type"] == "TableNotAllowed"
+    assert hidden_profile.error.replace("demo.secret", "X") == missing_profile.error.replace("demo.does_not_exist", "X")
+    assert SECRET_VALUE not in json.dumps(hidden_profile.data)
     outcome = _refused(tools, "query", sql="SELECT * FROM demo.secret")
     assert SECRET_VALUE not in json.dumps(outcome.data)
 
@@ -1197,6 +1220,7 @@ def test_serving_one_layer_leaves_the_other_tables_out_of_every_tool(lake, tmp_p
         assert sorted(item["table"] for item in _ok(served, "list_tables")["tables"]) == ["demo.secret", "gold.totals"]
         assert _refused(served, "describe_table", table="demo.rides").status == "rejected"
         assert _refused(served, "sample_rows", table="demo.rides").status == "rejected"
+        assert _refused(served, "profile_table", table="demo.rides").status == "rejected"
         assert not served.call("query", {"sql": "SELECT * FROM demo.rides"}).ok
         assert "of the gold layer" in served.instructions()
         assert served.discovery.layer == "gold"
@@ -1259,6 +1283,179 @@ def test_table_history(tools, lake, make_table):
     assert len(limited["history"]) == 1 and limited["truncated"] is True
 
 
+# ---------------------------------------------------------------------- profile_table
+
+
+def test_profile_table_describes_every_column_of_the_table(tools, lake, make_table):
+    rides = make_table()
+    ride_ids, cities, fares = (rides[name].to_pylist() for name in ("ride_id", "city", "fare"))
+    first, last = (BASE_TS + dt.timedelta(hours=3 * i) for i in (min(ride_ids), max(ride_ids)))
+
+    data = _ok(tools, "profile_table", table="demo.rides")
+
+    assert (data["table"], data["sql_name"]) == ("demo.rides", '"demo"."rides"')
+    assert data["snapshot_id"] == lake.rides.table().current_snapshot().snapshot_id
+    assert (data["row_count"], data["truncated"], data["max_rows"], data["stale_tables"]) == (6, False, 50, [])
+    assert data["sql"] == summarize_sql('"demo"."rides"') and "estimates" in data["note"]
+    assert [list(column) for column in data["columns"]] == [[*PROFILE_FIELDS, "error"]] * 4
+    ride_id, city, fare, pickup = data["columns"]
+    assert (ride_id["column"], ride_id["type"], ride_id["null_percent"]) == ("ride_id", "BIGINT", 0.0)
+    assert (ride_id["min"], ride_id["max"]) == (str(min(ride_ids)), str(max(ride_ids)))
+    assert float(ride_id["mean"]) == pytest.approx(sum(ride_ids) / len(ride_ids))
+    assert near(ride_id["approx_distinct"], 6)
+    assert (city["type"], city["min"], city["max"], city["mean"]) == ("VARCHAR", min(cities), max(cities), None)
+    assert near(city["approx_distinct"], len(set(cities)))
+    assert (fare["type"], fare["min"], fare["max"]) == ("DOUBLE", str(min(fares)), str(max(fares)))
+    assert float(fare["mean"]) == pytest.approx(sum(fares) / len(fares))
+    assert float(fare["q25"]) < float(fare["q50"]) < float(fare["q75"])
+    assert (pickup["type"], pickup["min"], pickup["max"]) == ("TIMESTAMP", str(first), str(last))
+    assert all(column["error"] is None for column in data["columns"])
+    assert "profile_table" in tools.instructions()
+
+
+def test_profile_table_gives_the_columns_that_ldp_profile_gives(tools, lake, capsys):
+    from local_data_platform.cli import main as ldp_main
+
+    capsys.readouterr()
+    assert ldp_main(["profile", str(lake.configs / "rides.json"), "--json"]) == 0
+    cli = json.loads(capsys.readouterr().out)
+
+    tool = _ok(tools, "profile_table", table="demo.rides")
+
+    assert cli["columns"] == tool["columns"]
+    assert (cli["row_count"], cli["snapshot_id"], cli["note"]) == (tool["row_count"], tool["snapshot_id"], tool["note"])
+
+
+def test_profile_table_asks_the_sandbox_one_select_and_changes_nothing(tools, lake, monkeypatch):
+    asked, real = [], tools.sandbox.query
+
+    def spy(sql, **kwargs):
+        asked.append(sql)
+        return real(sql, **kwargs)
+
+    monkeypatch.setattr(tools.sandbox, "query", spy)
+
+    def files() -> dict[str, bytes]:
+        folder = Path(lake.rides_location)
+        found = sorted(item for item in folder.rglob("*") if item.is_file())
+        return {str(item.relative_to(folder)): item.read_bytes() for item in found}
+
+    snapshots, before = lake.rides.snapshots(), files()
+    _ok(tools, "profile_table", table="demo.rides")
+
+    assert asked == [summarize_sql('"demo"."rides"')]
+    assert asked[0].startswith("SELECT ") and check_sql(asked[0], tools.sandbox._con) is not None
+    assert lake.rides.snapshots() == snapshots and files() == before
+
+
+def test_profile_table_is_audited_with_its_sql_the_table_it_resolved_and_one_row_for_each_column(tools, tmp_path):
+    _ok(tools, "profile_table", table="rides")  # the bare name, which the server resolves to demo.rides
+    _refused(tools, "profile_table", table="demo.secret")
+    tools.audit.close()
+
+    served, hidden = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+
+    assert (served["tool"], served["status"], served["table"]) == ("profile_table", "ok", "demo.rides")
+    assert served["sql"] == summarize_sql('"demo"."rides"')
+    assert (served["rows"], served["truncated"], served["error"]) == (4, False, None)  # the 4 columns, not the 6 rows
+    assert (hidden["tool"], hidden["status"]) == ("profile_table", "rejected")
+    assert (hidden["sql"], hidden["rows"]) == (None, None)
+
+
+def test_profile_table_returns_at_most_max_rows_columns_and_says_it_cut_the_rest(lake, tmp_path):
+    with LakeTools.from_sources([lake.configs], allow="demo.rides", audit_path=tmp_path / "a.jsonl",
+                                max_rows=2) as capped:
+        data = _ok(capped, "profile_table", table="demo.rides")
+        capped.audit.close()
+
+    assert [column["column"] for column in data["columns"]] == ["ride_id", "city"]
+    assert (data["truncated"], data["max_rows"], data["row_count"]) == (True, 2, 6)
+    record = json.loads((tmp_path / "a.jsonl").read_text().splitlines()[0])
+    assert (record["rows"], record["truncated"]) == (2, True)
+
+
+@pytest.mark.parametrize("seconds, given", [(4.0, [10.0, 6.0, 2.0]), (5.0, [10.0, 5.0])],
+                         ids=["the last query finds none left", "the last query finds exactly none left"])
+def test_profile_table_has_one_deadline_for_all_of_its_queries(tools, monkeypatch, tmp_path, seconds, given):
+    from local_data_platform.mcp_server import tools as tools_module
+    from local_data_platform.mcp_server.errors import QueryFailed
+
+    real, clock, asked = tools.sandbox.query, [0.0], []
+
+    def slow(sql, **kwargs):
+        asked.append(kwargs["timeout_s"])
+        clock[0] += seconds  # every query takes this long, and the timeout of the tools is ten
+        if sql == summarize_sql('"demo"."rides"'):
+            raise QueryFailed("Out of Range Error: STDDEV_SAMP is out of range!")  # so it goes column by column
+        return real(sql, **{**kwargs, "timeout_s": 10})
+
+    monkeypatch.setattr(tools.sandbox, "query", slow)
+    monkeypatch.setattr(tools_module, "time", types.SimpleNamespace(monotonic=lambda: clock[0],
+                                                                    perf_counter=time.perf_counter, time=time.time))
+
+    outcome = _refused(tools, "profile_table", table="demo.rides")
+
+    assert outcome.status == "timeout" and "longer than the 10s timeout" in outcome.error
+    assert asked == given  # a query that would start with no time left is not started
+    tools.audit.close()
+    assert json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[0])["status"] == "timeout"
+
+
+def test_profile_table_cuts_a_long_value_as_every_tool_does(lake, tmp_path):
+    long = "z" * 10_000
+    Iceberg("notes", {"identifier": "demo", "warehouse_path": str(lake.warehouse)}).put(pa.table({"body": [long, "a"]}))
+    (lake.configs / "notes.json").write_text(json.dumps(_config("notes", {"identifier": "demo",
+                                                                          "warehouse_path": "../warehouse"})))
+    with LakeTools.from_sources([lake.configs], allow="demo.notes", audit_path=tmp_path / "a.jsonl") as lake_tools:
+        body = _ok(lake_tools, "profile_table", table="demo.notes")["columns"][0]
+
+    assert body["min"] == "a" and body["max"] == "z" * 4096 + "...[5904 more characters]"
+
+
+def test_profile_table_of_a_table_with_no_snapshot_has_no_rows(lake, tmp_path):
+    schema = pa.schema([("id", pa.int64()), ("city", pa.string())])
+    Iceberg("fresh", {"identifier": "demo", "warehouse_path": str(lake.warehouse)}).catalog.create_table(
+        "demo.fresh", schema=schema)
+    (lake.configs / "fresh.json").write_text(json.dumps(_config("fresh", {"identifier": "demo",
+                                                                          "warehouse_path": "../warehouse"})))
+    with LakeTools.from_sources([lake.configs], allow="demo.fresh", audit_path=tmp_path / "a.jsonl") as lake_tools:
+        data = _ok(lake_tools, "profile_table", table="demo.fresh")
+
+    assert (data["snapshot_id"], data["row_count"], data["truncated"]) == (None, 0, False)
+    assert [(column["column"], column["type"], column["null_percent"], column["min"], column["error"])
+            for column in data["columns"]] == [("id", "BIGINT", None, None, None),
+                                               ("city", "VARCHAR", None, None, None)]
+
+
+def test_profile_table_profiles_nan_where_duckdb_can_and_says_why_where_it_cannot(tmp_path):
+    add_nan_table(tmp_path, "nan", "t")
+    with LakeTools.from_sources([tmp_path / "config"], allow="nan.t", audit_path=tmp_path / "audit.jsonl",
+                                max_rows=50, timeout_s=10) as lake_tools:
+        data = _ok(lake_tools, "profile_table", table="nan.t")
+
+    by_name = {column["column"]: column for column in data["columns"]}
+    assert data["row_count"] == 8 and (by_name["id"]["min"], by_name["id"]["max"]) == ("1", "8")
+    assert by_name["id"]["error"] is None and by_name["x"]["type"] == "DOUBLE"
+    if int(duckdb.__version__.split(".")[0]) < 2:  # DuckDB 1.x stops on NaN while it works out the standard deviation
+        assert "STDDEV_SAMP is out of range" in by_name["x"]["error"] and by_name["x"]["min"] is None
+    else:
+        assert by_name["x"]["error"] is None and by_name["x"]["null_percent"] == 12.5
+        assert (by_name["x"]["min"], by_name["x"]["max"]) == ("5.5", "nan")
+
+
+def test_profile_table_gives_the_same_profile_whether_the_table_is_read_natively_or_in_memory(lake, tmp_path):
+    with LakeTools.from_sources([lake.configs], allow="demo.rides", audit_path=tmp_path / "a.jsonl",
+                                native=False) as in_memory:
+        assert in_memory.sandbox.access("demo.rides") == "arrow"
+        arrow = _ok(in_memory, "profile_table", table="demo.rides")
+    with LakeTools.from_sources([lake.configs], allow="demo.rides", audit_path=tmp_path / "b.jsonl") as default:
+        _native_or_skip(default)
+        assert default.sandbox.access("demo.rides") == "native"
+        native = _ok(default, "profile_table", table="demo.rides")
+
+    assert arrow["columns"] == native["columns"] and arrow["row_count"] == native["row_count"] == 6
+
+
 def test_get_dataset_is_a_clear_not_available_result_without_the_module(tools, monkeypatch):
     monkeypatch.setitem(sys.modules, "local_data_platform.datasets", None)  # import now raises ImportError
     data = _ok(tools, "get_dataset", name="train")
@@ -1301,6 +1498,10 @@ def test_get_dataset_returns_the_pinned_version(tools, lake, make_table):
     ("query", {"sql": "SELECT 1", "extra": 1}, "does not take"),
     ("describe_table", {"table": ""}, "non-empty"),
     ("sample_rows", {"table": "demo.rides", "n": -1}, "at least 1"),
+    ("profile_table", {}, "needs 'table'"),
+    ("profile_table", {"table": ""}, "non-empty"),
+    ("profile_table", {"table": 5}, "non-empty string"),
+    ("profile_table", {"table": "demo.rides", "n": 1}, "does not take"),
     ("list_tables", {"verbose": True}, "does not take"),
 ])
 def test_invalid_arguments_are_rejected(tools, tool, arguments, message):
@@ -1455,7 +1656,7 @@ def _mcp():
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
-def test_mcp_lists_the_eight_read_only_tools(tools, mode):
+def test_mcp_lists_the_nine_read_only_tools(tools, mode):
     mcp, build_server = _mcp()
     import anyio
 
@@ -1489,17 +1690,21 @@ def test_mcp_calls_every_tool_and_refuses_bad_sql(tools):
             results["describe_table"] = await client.call_tool("describe_table", {"table": "demo.rides"})
             results["query"] = await client.call_tool("query", {"sql": "SELECT count(*) AS n FROM demo.rides"})
             results["sample_rows"] = await client.call_tool("sample_rows", {"table": "demo.rides", "n": 1})
+            results["profile_table"] = await client.call_tool("profile_table", {"table": "demo.rides"})
             results["table_history"] = await client.call_tool("table_history", {"table": "demo.rides"})
             results["get_dataset"] = await client.call_tool("get_dataset", {"name": "none_yet"})
             refused = [await client.call_tool("query", {"sql": sql}) for sql in bad]
         return results, refused
 
     results, refused = anyio.run(scenario)
-    for name in ("list_tables", "describe_table", "query", "sample_rows", "table_history"):
+    for name in ("list_tables", "describe_table", "query", "sample_rows", "profile_table", "table_history"):
         assert results[name].is_error is False, (name, results[name].content)
         assert json.loads(results[name].content[0].text) == results[name].structured_content
     assert results["query"].structured_content["rows"] == [[6]]
     assert results["sample_rows"].structured_content["row_count"] == 1
+    profiled = results["profile_table"].structured_content
+    assert profiled["row_count"] == 6 and [column["column"] for column in profiled["columns"]] == [
+        "ride_id", "city", "fare", "pickup_ts"]
     dataset = results["get_dataset"]
     assert dataset.is_error or dataset.structured_content["available"] is False
     for sql, result in zip(bad, refused):
@@ -1655,14 +1860,15 @@ def test_example_agent_client_over_stdio(tmp_path):
     assert completed.returncode == 0, completed.stdout[-3000:] + completed.stderr[-3000:]
     out = completed.stdout
     assert "Every tool answered, and every forbidden request was refused." in out
-    for step in ("1. list_tables", "2. describe_table", "3. sample_rows", "4. table_history", "5. query",
-                 "7. get_dataset", "8. list_metrics", "9. query_metric", "10. things an agent must not be able to do"):
+    for step in ("1. list_tables", "2. describe_table", "3. sample_rows", "4. profile_table", "5. table_history",
+                 "6. query", "8. get_dataset", "9. list_metrics", "10. query_metric",
+                 "11. things an agent must not be able to do"):
         assert step in out
     assert "read release r1" in out and "a filter was not kept" not in out
     records = (tmp_path / "lake" / "mcp_audit.jsonl").read_text().splitlines()
-    # Steps 1-10 make 17 calls: 13 of the tables, list_metrics, query_metric, and a metric that does not exist and a
+    # Steps 1-11 make 18 calls: 14 of the tables, list_metrics, query_metric, and a metric that does not exist and a
     # filter that is SQL. When DuckDB's iceberg extension is installed the tables are served natively, get_dataset
     # returns SQL, and the client re-reads the pinned snapshot with one more query.
     native = "access=native" in out
     assert native == ("re-read through the pinned snapshot" in out)
-    assert len(records) == (18 if native else 17)
+    assert len(records) == (19 if native else 18)

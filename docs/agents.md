@@ -113,6 +113,7 @@ back with `isError: true` and `{"error": {"type", "message"}}`.
 | `describe_table` | `table` | The `contract` of the table (see below), the schema, partition spec, sort order, `row_count` (from snapshot metadata), the 10 most recent snapshots, table properties (keys that look secret are redacted), `location` and `metadata_location`. Also `freshness` (the last commit time and its age in seconds, plus the last run's time and status), `sla` (the SLA verdict, see below), `latest_run` and `quality` from `_ldp`. |
 | `query` | `sql`, optional `max_rows` | `columns` (name and Arrow type), `rows` (lists in column order), `row_count`, `truncated`, `max_rows`, `duration_ms` and `stale_tables` (tables the refresh didn't reach in time or couldn't load). The default is 100 rows. |
 | `sample_rows` | `table`, optional `n` (default 10) | The first `n` rows in scan order, in the same shape as `query`. |
+| `profile_table` | `table` | One entry for each column of the table, in table order, with `column`, `type`, `null_percent`, `approx_distinct`, `min`, `max`, `mean`, `q25`, `q50`, `q75` and `error`. Also `row_count` (the rows of the table), `snapshot_id`, `truncated` (the table has more columns than `max_rows`), `max_rows`, `sql`, `note` and `stale_tables`. See below. |
 | `table_history` | `table`, optional `limit` (default 50) | Snapshots newest first, each with `committed_at`, `operation`, the added, deleted and total records, `is_current`, `on_main` (on the current snapshot's lineage) and the `ldp.*` snapshot properties such as `ldp.run-id` and `ldp.idempotency-key`. Also the branch and tag `refs`. |
 | `get_dataset` | `name`, or `name@vN` | The latest (or Nth) pinned `DatasetVersion`: its table, snapshot, row filter, selected fields, row count and schema fingerprint. When the table is served natively, it also returns `sql` that re-reads exactly the pinned rows (see below). It returns `{"available": false, "reason"}` when the install has no `local_data_platform.datasets`. |
 | `list_metrics` | none | Each metric that the `metrics.json` files of the `--config` folders define, with its `description`, `owner`, `type`, `format` (`number`, `percent` or `currency`), `table`, `semantic_model`, `dimensions`, `time_column` and `grains`. Also `files`, `problems` (what is wrong with a metrics file, and then there are no metrics) and `note`. See below. |
@@ -131,6 +132,34 @@ client. The design is in [the v0.1.4 contract](design/v0_1_4.md).
   `doc` of each column is also in the schema.
 - The `layer` is the one that the config of the table declares, else the table's own, else the namespace when that is
   called `bronze`, `silver` or `gold`.
+
+### What each column holds
+
+`profile_table` runs DuckDB's `SUMMARIZE` over a table, so that an agent sees what the data looks like before it writes
+SQL for it. `ldp profile` prints the same profile for a person. This is one of the entries of `columns`, the `fare`
+column of the table that `ldp demo` makes, which has 1010 rows, as DuckDB 1.5.6 profiles it.
+
+```json
+{"column": "fare", "type": "DOUBLE", "null_percent": 0.0, "approx_distinct": 1010, "min": "4.16", "max": "50.23",
+ "mean": "27.45265346534656", "q25": "16.83314102564103", "q50": "27.775692307692307", "q75": "37.55940828402367",
+ "error": null}
+```
+
+- **Text, as DuckDB prints it.** `min`, `max`, `mean` and the quartiles are text, so a date, a decimal or a number of
+  nineteen digits keeps every digit. A value that DuckDB has none to give is `null`, such as the `mean` of a column of text
+  or the `min` of a table with no rows.
+- **Estimates.** `approx_distinct` and the quartiles are estimates, so read the distinct count as roughly how many.
+  DuckDB 1.5.6 estimated 1249 for the integers 0 to 999. An estimate cannot be more than the table has rows, so the
+  profile cuts `approx_distinct` to `row_count`, which gives 1000 there. The `note` of the result says so too.
+- **Same limits as `query`.** The SQL passes the statement guard and runs in the sandbox. The rows of the result are the
+  columns of the table, so `max_rows` caps the columns and `truncated` says that there are more. One timeout covers the whole
+  call, however many queries it takes. The call is audited with its table, its SQL and one row for each column.
+- **A column that DuckDB cannot summarize.** DuckDB 1.1.0 and 1.5.6 stop with `STDDEV_SAMP is out of range` on a column of
+  floating point numbers that holds NaN, infinity or numbers too large to square, and DuckDB 2.0.1 does not. The tool then
+  profiles the columns one at a time. The column that failed has its reason in `error` and `null` for the rest, and the
+  other columns are as they would have been.
+- **The snapshot.** `snapshot_id` is the snapshot that was read, which is the latest one, and `null` for a table that has
+  no snapshot yet. `row_count` is the rows of the table, and it is the same for every column.
 
 ### Metrics
 
@@ -305,7 +334,7 @@ What the tests check (`tests/test_mcp_server.py`):
 - The timeout interrupts DuckDB. It doesn't stop a pyiceberg scan that is building the Arrow copy
   of a table. For memory, pass `memory_limit=` to `LakeTools`/`DuckDBSandbox`. Arrow-served tables
   are held in memory.
-- Views are refreshed before every `query` and `sample_rows` call, so new commits show up at
+- Views are refreshed before every `query`, `sample_rows` and `profile_table` call, so new commits show up at
   once. The refresh loads each table's metadata from the catalog, one call per table. Once the
   timeout has passed it loads no more tables: the ones it didn't reach keep serving their last
   snapshot, are listed in `stale_tables`, and are checked first on the next call. A table whose
