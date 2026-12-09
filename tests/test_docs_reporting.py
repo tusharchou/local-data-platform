@@ -278,7 +278,8 @@ def test_the_page_is_in_the_nav_the_readme_the_index_the_quickstart_and_the_exam
 
     assert names[names.index("gold.md") + 1] == "reporting.md"  # after the page on the tables that it reads
     assert names[names.index("reporting.md") + 1:names.index("reporting.md") + 3] == ["bi_tools.md", "dashboard.md"]
-    assert design[-1].split(":")[-1].strip() == "design/v0_1_6.md"
+    contracts = [line.split(":")[-1].strip() for line in design]
+    assert contracts[contracts.index("design/v0_1_4.md") + 1] == "design/v0_1_6.md"  # after the gold layer contract
     assert "docs/reporting.md" in (REPO_ROOT / "README.md").read_text()
     assert "(reporting.md)" in (DOCS / "index.md").read_text()
     assert "`make demo-bi`" in (DOCS / "quickstart.md").read_text()

@@ -359,9 +359,9 @@ def test_the_helpers_read_a_count_line_and_change_a_channel_in_a_drop(tmp_path):
     assert run.change_channel(drop, "dine_in") == ("O1", "drive_thru")
 
 
-def test_an_unknown_layer_names_the_five_layers(tmp_path):
+def test_an_unknown_layer_names_the_six_layers(tmp_path):
     with pytest.raises(ValueError, match=r"the layers are \['warehouse', 'orchestration', 'gold', 'monitoring', "
-                                         r"'bi'\]"):
+                                         r"'bi', 'insights'\]"):
         run.run_restaurant(tmp_path / "work", layer="bronze", quiet=True)
 
 

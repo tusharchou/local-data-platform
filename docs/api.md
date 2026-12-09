@@ -76,3 +76,39 @@ Python that needs neither marimo nor Altair, so it can be used and tested on its
       members:
         - Dashboard
         - Settings
+
+## Insights
+
+The Python side of `ldp insights`, which [the insights guide](insights.md) walks through. A `Template` is SQL with a hole
+for each table and each parameter, the contract of the table that it makes and the checks that the table has to pass, and a
+`Param` says what a value may be and how it is written into the SQL. `register_template` adds a template of your own, and
+`get_template` returns one by name. `Config.from_json(path).source["sql"]` is the SQL that an insight config runs.
+
+::: local_data_platform.insights
+    options:
+      heading_level: 3
+      show_source: false
+      members:
+        - Template
+        - Param
+        - register_template
+        - unregister_template
+        - get_template
+        - find_template
+        - template_names
+        - templates
+
+## Profiles
+
+`ldp profile` and the `profile_table` tool of `ldp mcp` show what each column of a table holds. The module does not import
+DuckDB, because the caller gives it a function that runs SQL, so the command line and the sandbox of the MCP server share
+the code.
+
+::: local_data_platform.table_profile
+    options:
+      heading_level: 3
+      show_source: false
+      members:
+        - Profile
+        - profile_relation
+        - profile_text

@@ -87,6 +87,21 @@ The ``bi`` layer turns the gold tables into reports that people read, and sends 
 The layer is offline. The one connection that it opens is to the stub on 127.0.0.1, and ``LDP_SLACK_WEBHOOK`` points at
 the stub while it runs, so a real address in that variable is not used.
 
+The ``insights`` layer answers questions about the guests from the raw tables, with no dbt and no Excel file:
+
+1. **The raw tables.** The orders of January to July load into the raw namespace, in two batches.
+2. **The app events.** The collector of the app lands one file of JSON Lines for each day that the events arrived.
+   ``ldp backfill`` loads three days, 1 to 3 August, each as a window, and a second backfill that sends the file of 2
+   August again skips it. The load keeps the copies of an event that the app sent twice, and the insights count it once.
+3. **Six insights.** ``insights/churn_rate.json``, ``cohort_retention.json`` and ``churn_training.json`` read the
+   orders, and ``app_sessions.json``, ``app_funnel.json`` and ``message_replies.json`` read the events. ``ldp run``
+   writes each as a table of the gold namespace, with a contract and checks.
+4. **Two answers.** ``ldp query`` reads the churn of each month and the funnel from opening the app to an order.
+5. **A training set.** ``churn_training`` has a row for each customer and month, with what was known on the first day
+   of the month and whether the customer did not order in it. ``ldp datasets pin`` pins its two splits, ``churn_train``
+   and ``churn_test``, so that they stay as they are when the insight runs again.
+6. **A file for a model.** ``ldp datasets export`` writes ``churn_train@v1`` to ``out/churn_train.csv``.
+
 Run it from anywhere::
 
     python examples/restaurant/run.py                              # workdir: examples/restaurant/data
@@ -95,14 +110,17 @@ Run it from anywhere::
     python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer gold
     python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer monitoring
     python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer bi
+    python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer insights
 
 The ``warehouse`` and ``gold`` layers need the ``dbt`` and ``excel`` extras:
 ``pip install "local-data-platform[dbt,excel]"``. Without them they say so and exit with 1. The ``orchestration`` layer
 needs neither. It loads the four small tables that it needs itself, and it runs the ``models`` and ``gold`` tasks when
 the ``dbt`` extra is installed and prints a skip line when it is not. The ``monitoring`` layer needs neither either, and
 runs its revenue step when the ``dbt`` extra is installed. The ``bi`` layer needs the ``dbt`` extra and not the Excel
-reader, because it loads the restaurants from CSV, and without dbt it says so and exits with 1. ``--layer`` runs one
-layer and the layers that it needs first, which are none so far.
+reader, because it loads the restaurants from CSV, and without dbt it says so and exits with 1. The ``insights`` layer
+needs the ``duckdb`` extra and neither dbt nor the Excel reader, because the insights read the raw tables, and without
+DuckDB it says so and exits with 1. ``--layer`` runs one layer and the layers that it needs first, which are none so
+far.
 """
 
 import argparse
@@ -140,22 +158,27 @@ CONFIG_DIR = HERE / "config"
 DBT_DIR = HERE / "dbt"
 WORKFLOWS_DIR = HERE / "workflows"
 REPORTS_DIR = HERE / "reports"
+INSIGHTS_DIR = HERE / "insights"
+EVENTS_DIR = HERE / "events"
 DEFAULT_WORKDIR = HERE / "data"
 MARKER = ".restaurant_workdir"
-WORKDIR_FOLDERS = ("landing", "warehouse", "config", "dbt", "workflows", "reports", "drops", "out", "site", ".ldp")
+WORKDIR_FOLDERS = ("landing", "warehouse", "config", "dbt", "workflows", "reports", "insights", "events", "drops",
+                   "out", "site", ".ldp")
 PARAGRAPH_WIDTH = 110
 """The width of a paragraph of the walkthrough that wraps itself, with its indent."""
 EXTRAS_HINT = 'pip install "local-data-platform[dbt,excel]"'
 DBT_HINT = 'pip install "local-data-platform[dbt]"'
+DUCKDB_HINT = 'pip install "local-data-platform[duckdb]"'
 
-LAYERS = ("warehouse", "orchestration", "gold", "monitoring", "bi")
+LAYERS = ("warehouse", "orchestration", "gold", "monitoring", "bi", "insights")
 """The layers of the example, in order. Each milestone adds one."""
 
-LAYER_NEEDS = {"warehouse": (), "orchestration": (), "gold": (), "monitoring": (), "bi": ()}
+LAYER_NEEDS = {"warehouse": (), "orchestration": (), "gold": (), "monitoring": (), "bi": (), "insights": ()}
 """The layers that a layer runs first. None needs another: ``orchestration`` loads the four small tables it needs
 itself, so it runs without the dbt and excel extras that ``warehouse`` and ``gold`` need, ``gold`` loads the raw
 tables itself, so that it shows the data mart and not the history of the warehouse, ``monitoring`` loads the days of
-its own story, and ``bi`` loads the orders to the end of July and builds the gold tables that its reports read."""
+its own story, ``bi`` loads the orders to the end of July and builds the gold tables that its reports read, and
+``insights`` loads the orders and three days of app events, which the insights read, with no dbt at all."""
 
 RAW_LOADS = (("restaurants", "ExcelToIceberg", "overwrite"), ("customers", "CSVToIceberg", "overwrite"),
              ("menu_items", "CSVToIceberg", "overwrite"), ("reviews", "CSVToIceberg", "overwrite"),
@@ -228,6 +251,17 @@ def require_dbt() -> None:
     except EngineNotFound as error:
         raise EngineNotFound(f"The bi layer of the restaurant example needs the dbt extra. "
                              f"Install with: {DBT_HINT}") from error
+
+
+def require_duckdb() -> None:
+    """Fail with the install command when DuckDB is missing, for the layer that runs the insights.
+
+    Raises:
+        EngineNotFound: Naming the ``duckdb`` extra.
+    """
+    if importlib.util.find_spec("duckdb") is None:
+        raise EngineNotFound(f"The insights layer of the restaurant example needs the duckdb extra. "
+                             f"Install with: {DUCKDB_HINT}")
 
 
 def prepare_workdir(workdir: str | Path, *, keep_metrics: bool = True) -> Path:
@@ -1237,6 +1271,157 @@ def run_bi(workdir: Path, dataset: Any, out: Narrator) -> dict[str, Any]:
     return summary
 
 
+# --------------------------------------------------------------------------- the insights layer
+
+INSIGHTS = (("churn_rate", "churn"), ("cohort_retention", "retention"), ("churn_training", "churn_training"),
+            ("app_sessions", "sessions"), ("app_funnel", "funnel"), ("message_replies", "reply_rate"))
+"""The insights of the example as ``(config, template)``, in the order that the layer runs them. The first three read
+the raw orders and the last three read the raw app events."""
+
+EVENT_DAYS_LOADED = generate.EVENT_DAYS[:3]
+"""The days of app events that the layer loads, 1 to 3 August. The collector sends the second of them again."""
+
+PINS = (("churn_train", "train"), ("churn_test", "test"))
+"""The two splits of the churn training set, as ``(name of the pin, split)``."""
+
+EVENT_COUNT_SQL = "SELECT count(*) AS rows, count(DISTINCT event_id) AS events FROM app_events"
+CHURN_RATE_SQL = "SELECT * FROM churn_rate ORDER BY period"
+FUNNEL_SQL = ("SELECT step, step_name, sessions, entities, round(from_previous, 3) AS from_previous, "
+              "round(from_first, 3) AS from_first FROM app_funnel ORDER BY step")
+SPLIT_SQL = ("SELECT split, count(DISTINCT entity) AS customers, count(*) AS rows, sum(churned) AS churned "
+             "FROM churn_training GROUP BY split ORDER BY split")
+
+_RUN_LINE = re.compile(r"^(\w+): read \d+ rows, wrote (\d+) rows in \S+ \(quality: (\d+) of (\d+) checks passed\)$",
+                       re.MULTILINE)
+_PINNED = re.compile(r"^Pinned (\w+)@v(\d+): (\d+) rows of ", re.MULTILINE)
+
+
+def run_insights(workdir: Path, dataset: Any, out: Narrator) -> dict[str, Any]:
+    """Load the orders and three days of app events, run six insights, pin the churn training set and export it.
+
+    Returns:
+        The rows of the raw tables, the ``events`` (the counts of the backfill and of its replay, and the rows and the
+        different ids of the table), the ``insights`` (each with its template, the rows that it wrote and its checks),
+        the ``churn`` and the ``funnel`` that were printed, the ``split`` of the training set, the ``pins``, the
+        ``export`` (its path and its rows) and the ``tables``.
+    """
+    config, landing = workdir / "config", workdir / "landing"
+    events, insights, outputs = workdir / "events", workdir / "insights", workdir / "out"
+    app_events = events / "app_events.json"
+    shutil.copytree(EVENTS_DIR, events)
+    shutil.copytree(INSIGHTS_DIR, insights)
+    outputs.mkdir(exist_ok=True)
+    summary: dict[str, Any] = {}
+
+    out.section("Load the raw orders")
+    out.paragraph("An insight reads a raw table, so this layer has no dbt step and no Excel file. "
+                  "Three of the insights read the orders, which come in two batches, January to June and then July, "
+                  "which ends on Friday 31 July. The other three read the events of the app, which load next.")
+    for batch in ("batch1", "batch2"):
+        generate.write_batch(landing, dataset, batch)
+        loaded = load_raw(config, RAW_LOADS[4:5])
+    out.table([{"table": row["table"], "rows": row["rows"], "checks": row["checks"]} for row in loaded])
+    summary["raw_rows"] = {row["table"]: row["rows"] for row in loaded}
+
+    out.section("Load the app events: ldp backfill")
+    out.paragraph("The app sends events too, and a collector lands them as JSON Lines, one file for each day that they "
+                  "arrived. The config of the events reads one file as one window, so ldp backfill loads three days, "
+                  "1 to 3 August, as three windows. The end of a backfill is the first day that it leaves out.")
+    for day in EVENT_DAYS_LOADED:
+        generate.write_events(landing / "events", dataset, day)
+    replay = EVENT_DAYS_LOADED[1]
+    one_day = dt.timedelta(days=1)
+    _, text = ldp(out, "backfill", app_events, "--from", EVENT_DAYS_LOADED[0], "--to", EVENT_DAYS_LOADED[-1] + one_day)
+    first = counts_of(text)
+    out.paragraph(f"A collector that is not sure that a file arrived sends it again. A window is published once, so "
+                  f"asking for {replay.day} {replay:%B} again finds it, and writes nothing.")
+    _, text = ldp(out, "backfill", app_events, "--from", replay, "--to", replay + one_day)
+    again = counts_of(text)
+    [counted] = lake_rows(app_events, EVENT_COUNT_SQL)
+    out.say("   The table holds these rows, and this many different events:")
+    ldp(out, "query", app_events, EVENT_COUNT_SQL)
+    out.paragraph(f"The files hold {counted['rows']} lines of {counted['events']} different events, because the app "
+                  f"sent {counted['rows'] - counted['events']} of them twice. The load keeps every line, and the "
+                  f"insights count an event once, by its id.")
+    summary["events"] = {"days": [day.isoformat() for day in EVENT_DAYS_LOADED], "first": first,
+                         "replay": {"day": replay.isoformat(), **again}, "rows": counted["rows"],
+                         "different": counted["events"]}
+
+    out.section("Run the insights: ldp run")
+    out.paragraph("An insight is a config with metadata.insight, which names a template, the tables that it reads and "
+                  "its parameters. ldp insights list shows the seven templates, and ldp insights show says what one "
+                  "takes. Each insight writes one table of the gold namespace, with a contract and checks. The first "
+                  "three read the raw orders, with customer_id as the entity and order_ts as the time. churn_rate "
+                  "counts the customers who ordered in a month and not in the next, cohort_retention follows the "
+                  "customers of each first month, and churn_training has a row for each customer and month.")
+    summary["insights"] = {}
+
+    def run(name: str, template: str) -> None:
+        _, text = ldp(out, "run", insights / f"{name}.json", trim=(2, 0))
+        found = _RUN_LINE.search(text)
+        if found is None:
+            raise StepFailed(f"ldp run did not say how many rows {name} wrote and how many checks it passed")
+        summary["insights"][name] = {"template": template, "rows": int(found.group(2)),
+                                     "checks": f"{found.group(3)} of {found.group(4)}"}
+
+    for name, template in INSIGHTS[:3]:
+        run(name, template)
+    out.paragraph("The other three read the events of the app, with user_id as the entity and event_ts as the time. "
+                  "app_sessions counts the sessions of each day, where a session ends after 30 minutes without an "
+                  "event, app_funnel counts the sessions that reached each step from opening the app to an order, and "
+                  "message_replies counts the messages that were answered within a day.")
+    for name, template in INSIGHTS[3:]:
+        run(name, template)
+
+    out.section("Read two answers: ldp query")
+    out.paragraph("ldp query reads a table by the name of its target. This is the churn of each month, and this is the "
+                  "funnel of the three days of events.")
+    ldp(out, "query", insights / "churn_rate.json", CHURN_RATE_SQL)
+    ldp(out, "query", insights / "app_funnel.json", FUNNEL_SQL)
+    churn = lake_rows(insights / "churn_rate.json", CHURN_RATE_SQL)
+    funnel = lake_rows(insights / "app_funnel.json", FUNNEL_SQL)
+    out.paragraph(f"July has no row in churn_rate, because later orders can still change the latest month. Of the "
+                  f"{funnel[0]['sessions']} sessions of the three days that opened the app, {funnel[-1]['sessions']} "
+                  f"placed an order.")
+    summary["churn"], summary["funnel"] = churn, funnel
+
+    out.section("Pin the churn training set: ldp datasets pin")
+    out.paragraph("churn_training has a row for each customer that ordered in a month, with what was known on the "
+                  "first day of that month, and churned says whether the customer did not order in it. split is test "
+                  "for 20 of every 100 customers, chosen by a hash of a seed and the customer id, so that a customer "
+                  "stays in one split in every month and in every run, and a later batch of orders moves nobody.")
+    ldp(out, "query", insights / "churn_training.json", SPLIT_SQL)
+    split = lake_rows(insights / "churn_training.json", SPLIT_SQL)
+    out.paragraph("Running the insight again, with later orders, makes the table again. A pin keeps the snapshot and "
+                  "the filter of a version, so churn_train@v1 and churn_test@v1 stay the rows that they are now.")
+    pins = {}
+    for name, part in PINS:
+        _, text = ldp(out, "datasets", "pin", insights / "churn_training.json", name, "--filter", f"split = '{part}'")
+        found = _PINNED.search(text)
+        if found is None:
+            raise StepFailed(f"ldp datasets pin did not say how many rows {name} pinned")
+        pins[found.group(1)] = {"version": int(found.group(2)), "rows": int(found.group(3))}
+    summary["split"], summary["pins"] = split, pins
+
+    out.section("Hand the train split to a model: ldp datasets export")
+    out.paragraph("A model reads a file. ldp datasets export writes a version of a dataset as CSV, Parquet or JSON "
+                  "Lines.")
+    target = outputs / "churn_train.csv"
+    ldp(out, "datasets", "export", "churn_train@v1", target, "--format", "csv", "--warehouse", workdir / "warehouse")
+    lines = target.read_text().splitlines()
+    out.say(f"   {shown(target)} has a header and {len(lines) - 1} lines, one for each row of the train split. "
+            f"The first three:")
+    for line in lines[:4]:
+        out.say(f"     {line}")
+    summary["export"] = {"path": str(target), "rows": len(lines) - 1}
+
+    tables = table_rows(config, (("raw.orders", "orders"),))
+    tables |= table_rows(events, (("raw.app_events", "app_events"),))
+    tables |= table_rows(insights, tuple((f"gold.{name}", name) for name, _ in INSIGHTS))
+    summary["tables"] = tables
+    return summary
+
+
 # --------------------------------------------------------------------------- the walkthrough
 
 
@@ -1255,7 +1440,8 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
 
     Raises:
         ValueError: If ``layer`` is not a layer, or the work folder is not this example's or cannot be cleared.
-        EngineNotFound: If the dbt or the excel extra is missing, or the dbt extra for the ``bi`` layer.
+        EngineNotFound: If the dbt or the excel extra is missing, the dbt extra for the ``bi`` layer, or the duckdb
+            extra for the ``insights`` layer.
         BuildFailed: If ``ldp dbt build`` fails.
         StepFailed: If another ``ldp`` command of the walkthrough fails.
     """
@@ -1266,6 +1452,8 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
         require_extras()
     elif "bi" in layers:
         require_dbt()
+    elif "insights" in layers:
+        require_duckdb()
     started = time.perf_counter()
     out = Narrator(quiet)
     workdir = prepare_workdir(workdir, keep_metrics=layer != "orchestration")
@@ -1274,6 +1462,7 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
              "gold": "Restaurant chain -> a data mart that people who are not engineers can use",
              "monitoring": "Restaurant chain -> monitors that raise alerts, and one screen of health",
              "bi": "Restaurant chain -> reports, a site and a daily message to Slack",
+             "insights": "Restaurant chain -> insights on the orders and the app events, and a training set",
              "warehouse": "Restaurant chain -> Iceberg warehouse with dbt"}[layer] + f", in {shown(workdir)}")
     out.say(f"{len(dataset.restaurants)} restaurants, {len(dataset.customers)} customers, "
             f"{len(dataset.orders)} orders in {len(dataset.batches())} batches, January to August 2026 (seed {seed}). "
@@ -1281,7 +1470,8 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
     summary: dict[str, Any] = {"workdir": str(workdir), "layer": layer, "seed": seed}
     for name in layers:
         summary[name] = {"warehouse": run_warehouse, "orchestration": run_orchestration, "gold": run_gold,
-                         "monitoring": run_monitoring, "bi": run_bi}[name](workdir, dataset, out)
+                         "monitoring": run_monitoring, "bi": run_bi, "insights": run_insights}[name](
+            workdir, dataset, out)
     summary["duration_s"] = round(time.perf_counter() - started, 1)
 
     out.section("Summary")
@@ -1314,6 +1504,15 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
                     f"ldp report send {shown(reports / 'weekly_review.json')} --window {WEEK_WINDOW} --dry-run",
                     f"ldp runs {shown(reports / 'daily_sales.json')}",
                     f"ldp dashboard --config {shown(config)} --reports {shown(reports)}")
+    elif layer == "insights":
+        insights = workdir / "insights"
+        out.table([{"table": name, **info} for name, info in summary["insights"]["tables"].items()])
+        out.say(f"   finished in {summary['duration_s']}s. Try these next:")
+        commands = (f"ldp profile {shown(insights / 'churn_training.json')} --dataset churn_train@v1",
+                    "ldp insights show funnel",
+                    f"ldp insights render {shown(insights / 'app_funnel.json')}",
+                    f"ldp datasets list --warehouse {shown(workdir / 'warehouse')}",
+                    f"python {shown(HERE / 'notebooks' / 'churn.py')} --workdir {shown(workdir)}")
     elif layer == "gold":
         out.table([{"table": name, **info} for name, info in summary["gold"]["tables"].items()])
         out.say(f"   finished in {summary['duration_s']}s. Try these next:")
@@ -1333,13 +1532,15 @@ def run_restaurant(workdir: str | Path = DEFAULT_WORKDIR, *, layer: str = "wareh
         out.say(f"     {command}")
     if layer == "bi":
         out.say('   The dashboard needs the notebook extra: pip install "local-data-platform[notebook]"')
+    elif layer == "insights":
+        out.say('   The notebook needs the notebook extra: pip install "local-data-platform[notebook]"')
     return summary
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="A restaurant chain on a local Iceberg lakehouse: Excel and CSV exports, dbt models, tests, "
-                    "a nightly workflow, a gold data mart, monitors and reports.")
+                    "a nightly workflow, a gold data mart, monitors, reports and insights.")
     parser.add_argument("--workdir", default=str(DEFAULT_WORKDIR),
                         help="work folder; cleared on each run if this example created it (default: %(default)s)")
     parser.add_argument("--layer", choices=LAYERS, default="warehouse",

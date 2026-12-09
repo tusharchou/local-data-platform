@@ -24,6 +24,7 @@ nav:
       - "Reports with a page, a site and a daily message in Slack": reporting.md
       - "BI tools on the gold DuckDB file": bi_tools.md
       - "A local dashboard in the browser": dashboard.md
+      - "Insights, from churn and a funnel to a training set and a notebook": insights.md
       - "Run a config from Airflow 3": airflow.md
   - Design:
       - "v0.1.1 hardening contract": design/v0_1_1.md
@@ -33,6 +34,7 @@ nav:
       - "Warehousing with dbt": design/warehousing.md
       - "v0.1.4 gold layer contract": design/v0_1_4.md
       - "v0.1.6 reporting contract": design/v0_1_6.md
+      - "v0.1.7 insights contract": design/v0_1_7.md
   - Roadmap: roadmap.md
   - API Docs: api.md
   - "About LDP": wiki/VISION.md

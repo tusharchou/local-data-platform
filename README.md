@@ -87,9 +87,10 @@ More demos, each one a `make` target (see [Development](#development)):
 | `make demo-gold` | The restaurant data mart: a faulty batch that the gate stops with each failed check named, dbt models whose gold tables have an owner, a meaning and a gate, a release of the gold tables, a metric, an Excel file, a DuckDB file and a catalog page (needs the `dbt` and `excel` extras) |
 | `make demo-monitor` | The restaurant's orders watched through five nights: a late table, a short batch, a new column and a revenue drop raise alerts, a fresh night resolves them, and `ldp status` shows every pipeline on one screen (the revenue step runs when the `dbt` extra is installed) |
 | `make demo-bi` | The restaurant's gold tables turned into two reports. They are checked and built into a site that opens with no network, the daily one is sent to a stub of Slack on 127.0.0.1 and sent again, which is skipped, and a DuckDB file is written for BI tools (needs the `dbt` extra) |
+| `make demo-insights` | The restaurant's orders and three days of app events turned into churn, retention, sessions, a funnel and replies, with the churn training set pinned and exported as a CSV file for a model. It needs the `duckdb` extra, no dbt, and opens no connection |
 | `make demo-spark` | The Scala Spark job reading the demo table and writing an aggregate that pyiceberg reads back (needs scala-cli) |
 | `make demo-rest` | The demo config against an Iceberg REST catalog started locally on scala-cli's JVM: `ldp catalog test`, two runs, the snapshots and a query (needs scala-cli) |
-| `make demo-all` | All of them; `demo-warehouse` and `demo-gold` are skipped when dbt or the Excel reader isn't installed, `demo-bi` when dbt isn't, and the two JVM demos when scala-cli isn't |
+| `make demo-all` | All of them; `demo-warehouse` and `demo-gold` are skipped when dbt or the Excel reader isn't installed, `demo-bi` when dbt isn't, and the two JVM demos when scala-cli isn't. `demo-insights` always runs, because it needs only the `duckdb` extra |
 
 ### Extras
 
@@ -1706,6 +1707,18 @@ make demo-bi     # two reports on the gold tables, a site, and a daily message s
 - `make demo-bi` runs `examples/restaurant/run.py --layer bi`. It loads the orders to the end of July, builds the gold tables with dbt, checks two reports and builds them into a site, sends the daily report to a stub of Slack on 127.0.0.1, sends it again to show that it is skipped, and writes a DuckDB file for BI tools. It needs the `dbt` extra and opens one connection, to the stub.
 - The commands are described above, under [Define a report](#define-a-report), [Send a report on a schedule](#send-a-report-on-a-schedule), [A local dashboard](#a-local-dashboard) and [Open the gold tables in a spreadsheet or a BI tool](#open-the-gold-tables-in-a-spreadsheet-or-a-bi-tool). The [contract](docs/design/v0_1_6.md) says what each part does in the code.
 
+## Data science insights
+
+A data scientist is asked the same questions first. They are who stopped ordering, how many came back, how long a session lasts, how many people get from opening the app to an order, and which customers a model should learn from. An insight is a SQL template that answers one of them on your own tables, as a gold table that is documented and checked before it is written. A pinned dataset keeps the training set that a model learns from, with a split that never moves, `ldp profile` shows what each column of a table holds before anyone trusts it, and a marimo notebook goes on to a first model.
+
+```bash
+make demo-insights     # six insights over the orders and the app events, a pinned churn training set, and a CSV file for a model
+```
+
+- The [insights guide](docs/insights.md) walks through it on the restaurant example, command by command, from the first insight to churn and retention, the events of an app, sessions, a funnel and replies, a training set whose split never moves, a profile, a notebook, and a table of your own. It says plainly what insights cannot do, and the tests run its commands, except the installs and the one that opens the notebook in a browser, with the notebook as a script where marimo is installed.
+- `make demo-insights` runs `examples/restaurant/run.py --layer insights`. It loads the orders to the end of July and the app events of 1 to 3 August as three windows with `ldp backfill`, asks for one of the days again, which is skipped, runs the six insights, reads two answers with `ldp query`, pins the train and the test split of the churn training set, and exports the train split as a CSV file. It needs the `duckdb` extra, no dbt and no Excel reader, and it opens no connection. The work folder `ldp_demo/restaurant` is the project that `make notebook` opens next.
+- The commands are described above, under [Insights from a template](#insights-from-a-template), [Client events as a source](#client-events-as-a-source) and [Reproducible datasets and robotics](#reproducible-datasets-and-robotics), and `ldp profile` is in [Use it from the command line](#use-it-from-the-command-line). The [contract](docs/design/v0_1_7.md) says what each part does in the code.
+
 ## MCP server for agents
 
 `local_data_platform.mcp_server` serves your tables to an AI agent over the Model Context Protocol,
@@ -1888,11 +1901,12 @@ make install      # create .venv and install the package with the dev and docs e
 make lint         # flake8
 make test         # pytest, offline: the Spark and REST integration tests skip
 make demo         # run the demo into ./ldp_demo
-make demo-all     # every demo; demo-warehouse and demo-gold need the dbt and excel extras, demo-bi needs dbt, demo-spark and demo-rest need scala-cli
+make demo-all     # every demo; demo-warehouse and demo-gold need the dbt and excel extras, demo-bi needs dbt, demo-insights needs duckdb, demo-spark and demo-rest need scala-cli
 make demo-orchestration   # the restaurant's nightly workflow, a backfill and a scheduler tick
 make demo-gold    # the restaurant data mart: a blocked batch, gold tables, a release, a metric and files for people
 make demo-monitor # the restaurant's orders watched through a late table, a short batch, a new column and a revenue drop
 make demo-bi      # two reports on the gold tables, a site, and a daily message sent twice to a stub of Slack
+make demo-insights    # churn, retention, sessions, a funnel and replies, and a pinned churn training set exported as a CSV file
 make notebook     # the restaurant's churn notebook in the marimo editor (needs the notebook extra)
 make notebook-ipynb   # a Jupyter copy of it in the work folder (needs the notebook extra and nbformat)
 make spark-test   # opt-in Spark integration tests (LDP_RUN_SPARK=1, scala-cli)
@@ -1940,8 +1954,8 @@ in each release, and the [contributing guide](docs/contributing.md) to get invol
   with no rows, leaves the models before it published. A model published with an upsert that gains or loses
   a column needs one `ldp run CONFIG --mode overwrite`.
 - **The restaurant example is in the repo, not in the package.** `pip install` does not include
-  `examples/`, so the warehousing, orchestration, monitoring and reporting guides and `make demo-warehouse`, `make demo-orchestration`,
-  `make demo-gold`, `make demo-monitor` and `make demo-bi` need a clone.
+  `examples/`, so the warehousing, orchestration, monitoring, reporting and insights guides and `make demo-warehouse`, `make demo-orchestration`,
+  `make demo-gold`, `make demo-monitor`, `make demo-bi` and `make demo-insights` need a clone.
 - **Tasks run one at a time.** A workflow runs its tasks in order and a backfill its windows in order, which also
   respects DuckDB's single writer. There are no parallel tasks.
 - **The scheduler is a tick, not a daemon.** `ldp schedule tick` has to be called by cron or launchd, and there is no

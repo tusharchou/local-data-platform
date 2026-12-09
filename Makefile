@@ -39,7 +39,7 @@ REST_DIR     ?= $(DEMO_DIR)/rest
 REST_CONFIG  ?= $(REST_DIR)/rides_rest.json
 
 .PHONY: help all install lint test demo build smoke docs serve-docs generate-docs clean \
-	demo-robotics demo-agent demo-warehouse demo-orchestration demo-gold demo-monitor demo-bi demo-spark demo-rest demo-all spark-test rest-test \
+	demo-robotics demo-agent demo-warehouse demo-orchestration demo-gold demo-monitor demo-bi demo-insights demo-spark demo-rest demo-all spark-test rest-test \
 	dbt-test notebook notebook-ipynb \
 	check-scala-cli
 
@@ -67,14 +67,17 @@ help:
 	@echo "  demo-bi        Run the restaurant example's bi layer into ./$(WAREHOUSE_DIR): the gold tables, two reports checked and built"
 	@echo "                 into a site, the daily report sent twice to a stub of Slack, and a DuckDB file for BI tools (needs the"
 	@echo "                 dbt extra, and no network)"
+	@echo "  demo-insights  Run the restaurant example's insights layer into ./$(WAREHOUSE_DIR): the orders and three days of app"
+	@echo "                 events, six insights, a churn training set pinned as a train and a test split, and a CSV of the train"
+	@echo "                 split (needs the duckdb extra, and no dbt and no network)"
 	@echo "  notebook       Open the restaurant example's churn notebook in the marimo editor, on ./$(WAREHOUSE_DIR) (needs the"
-	@echo "                 notebook extra and a project built as examples/restaurant/README.md says)"
+	@echo "                 notebook extra and the project that demo-insights builds)"
 	@echo "  notebook-ipynb Write a Jupyter copy of that notebook to ./$(WAREHOUSE_DIR)/churn.ipynb (needs the notebook extra and nbformat)"
 	@echo "  demo-spark     Run the Scala Spark job on the demo table, then read its output back with pyiceberg"
 	@echo "                 (needs scala-cli)"
 	@echo "  demo-rest      Start the Iceberg REST catalog fixture ($(REST_FIXTURE)) on port $(REST_PORT), run a"
 	@echo "                 REST-backed demo config against it, then stop it (needs scala-cli)"
-	@echo "  demo-all       demo, demo-robotics, demo-agent, demo-orchestration and demo-monitor, plus demo-warehouse and demo-gold when"
+	@echo "  demo-all       demo, demo-robotics, demo-agent, demo-orchestration, demo-monitor and demo-insights, plus demo-warehouse and demo-gold when"
 	@echo "                 dbt and the Excel reader are installed, demo-bi when dbt is installed, and demo-spark and demo-rest when"
 	@echo "                 scala-cli is found"
 	@echo "  spark-test     Run the opt-in Spark integration tests (LDP_RUN_SPARK=1 pytest -m spark)"
@@ -157,6 +160,12 @@ demo-monitor: $(DEMO_CONFIG)
 # the one connection it opens is to a stub of Slack on 127.0.0.1, for the report that it sends.
 demo-bi: $(DEMO_CONFIG)
 	$(PY) examples/restaurant/run.py --workdir $(WAREHOUSE_DIR) --layer bi
+
+# The insights layer needs the duckdb extra, which the dev extra has, and neither dbt nor the Excel reader. It is offline: the
+# insights read the raw orders and three days of raw app events, and nothing leaves the machine. What it leaves in
+# $(WAREHOUSE_DIR) is the project that the churn notebook reads, so 'make notebook' opens it next.
+demo-insights: $(DEMO_CONFIG)
+	$(PY) examples/restaurant/run.py --workdir $(WAREHOUSE_DIR) --layer insights
 
 # The Scala job reads demo.rides from the demo's SQLite catalog, prints revenue by city per day and the
 # snapshot history, and writes demo.rides_by_city_day, which pyiceberg then reads back.
@@ -241,6 +250,7 @@ demo-all:
 	else \
 		echo '--> Skipping demo-bi: the dbt extra is not installed. Install it: $(DBT_HINT)'; \
 	fi
+	$(MAKE) demo-insights
 	@if command -v "$(SCALA_CLI)" >/dev/null 2>&1; then \
 		$(MAKE) demo-spark demo-rest; \
 	else \
@@ -256,7 +266,7 @@ check-scala-cli:
 # ------------------------------------------------------------------------------
 
 # The churn notebook reads the restaurant project in $(WAREHOUSE_DIR), with the churn and cohort insights run and the two
-# splits of the churn training set pinned, as examples/restaurant/README.md builds it. It only reads. Both targets need the
+# splits of the churn training set pinned, as 'make demo-insights' builds it. It only reads. Both targets need the
 # notebook extra, and the notebook fits a logistic regression when scikit-learn is installed (no extra installs it).
 # The editor does not run a notebook when it opens it unless it is told to, and this target tells it to, for this run only.
 notebook:

@@ -405,7 +405,7 @@ ldp insights list
 ldp insights render ldp_demo/restaurant/insights/churn_rate.json
 ldp query ldp_demo/restaurant/insights/churn_rate.json "SELECT * FROM churn_rate ORDER BY period"
 ldp profile ldp_demo/restaurant/config/orders.json
-ldp datasets export churn_train churn_train.csv --format csv --warehouse ldp_demo/restaurant/warehouse
+ldp datasets export churn_train ldp_demo/restaurant/out/churn_train.csv --format csv --warehouse ldp_demo/restaurant/warehouse
 pip install -e ".[notebook]"
 python examples/restaurant/notebooks/churn.py --workdir ldp_demo/restaurant
 ```
@@ -420,7 +420,7 @@ python examples/restaurant/notebooks/churn.py --workdir ldp_demo/restaurant
 - **How an insight runs.** A named template in `metadata.insight`, run by `ldp run` through the `DUCKDB` source with `inputs`. Its output carries `metadata.docs` with layer gold.
 - **Churn definition.** A customer churns in the period they stop ordering, the same rule as 0.1.2 and 0.1.4. The current incomplete period is left out.
 - **Client events (#89).** Micro-batch JSONL files in a landing folder, each run as a window, with duplicates removed inside each insight.
-- **Train and test split.** A split column from `md5_number`, because DuckDB's `hash()` may change between versions.
+- **Train and test split.** A split column from `md5_number_lower`, because DuckDB's `hash()` may change between versions. `md5_number` is a signed number on DuckDB 1.1 and an unsigned one on 1.5 and 2.0, and `md5_number_lower` is an unsigned 64-bit number with the same value on all of them.
 - **Modelling.** The library stops at reproducible data. Models live in the notebook.
 - **Notebook format.** marimo files that run as plain Python, with a Jupyter copy made by `marimo export ipynb`.
 

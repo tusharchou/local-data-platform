@@ -19,8 +19,20 @@ A modern, modular, and developer-friendly platform for local data engineering, a
 - [Gold layer](gold.md) publishes the restaurant's gold tables with an owner, a meaning and a gate, cuts releases, defines metrics and hands the tables to people as a page, an Excel file and a DuckDB file.
 - [Monitoring](monitoring.md) watches the restaurant's orders against an SLA, tells a person once when a monitor changes state and again when it recovers, shows every pipeline on one screen, and looks every 15 minutes from cron or launchd.
 - [Reporting](reporting.md) turns the gold tables into reports, a page that opens with no server, a site of pages and a daily message in Slack that goes out once, and points to a local dashboard and to BI tools.
+- [Insights](insights.md) answers the questions that a data scientist is asked first on the restaurant's orders and app events, which are churn, retention, sessions, a funnel and replies. It builds a churn training set with a split that never moves, pins it, profiles it and opens it in a notebook.
 - [v0.1.1 hardening contract](design/v0_1_1.md): what each module does.
 - [Roadmap](roadmap.md) lists the milestones from 0.1.7 to 0.2.0 and what each one adds.
+
+## New in 0.1.7
+
+0.1.7 adds insights. An insight is a dataset config with a `metadata.insight` block that names a template, the tables that
+it reads and its parameters, and `ldp run` writes it as a quality-checked gold table. There are seven templates, `activity`,
+`churn`, `retention`, `sessions`, `funnel`, `reply_rate` and `churn_training`, and `ldp insights list`, `show` and `render`
+say what each one takes and print its SQL. A `JSONL` source loads the events of an app one day at a time into a partitioned
+table. `ldp datasets pin` and `ldp datasets export` keep and hand over the churn training set, whose split by a hash never
+moves, `ldp profile` shows what each column of a table holds, and a marimo notebook goes on to a first model. The
+[insights guide](insights.md) walks through all of it on the restaurant's orders and app events, every command in it runs
+in the tests, and `make demo-insights` runs the whole story in one command.
 
 ## New in 0.1.6
 
@@ -86,8 +98,8 @@ from new `ldp` subcommands (`ldp catalog test`, `ldp schema`, `ldp plan`, `ldp r
 | [Spark (experimental)](spark.md) | The Scala Spark job and the PySpark engine on the same catalog |
 
 Most have a demo. These are `make demo-robotics`, `make demo-agent`, `make demo-warehouse`,
-`make demo-orchestration`, `make demo-gold`, `make demo-monitor`, `make demo-bi`, `make demo-spark` and `make demo-rest`. `make demo-all` runs them all.
-`demo-warehouse` and `demo-gold` need the `dbt` and `excel` extras, `demo-bi` needs the `dbt` extra, and the two JVM demos need
+`make demo-orchestration`, `make demo-gold`, `make demo-monitor`, `make demo-bi`, `make demo-insights`, `make demo-spark` and `make demo-rest`. `make demo-all` runs them all.
+`demo-warehouse` and `demo-gold` need the `dbt` and `excel` extras, `demo-bi` needs the `dbt` extra, `demo-insights` needs the `duckdb` extra, and the two JVM demos need
 [scala-cli](https://scala-cli.virtuslab.org).
 
 ## 🏆 Issues to contribute on
