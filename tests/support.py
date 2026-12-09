@@ -124,6 +124,15 @@ def build_lake(root: Path) -> Path:
     return root / "config"
 
 
+def near(estimate: float, exact: float, rel: float = 0.4) -> bool:
+    """Whether a figure that DuckDB only estimates is as near the exact figure as an estimate can be asked to be.
+
+    DuckDB's ``approx_count_distinct`` counted 7 distinct strings as 6 on DuckDB 1.1.0, and 1000 distinct integers as
+    1249 on 1.5.6, so a test must not ask for more than one off, or ``rel`` of the exact figure, whichever is more.
+    """
+    return abs(estimate - exact) <= max(1, rel * exact)
+
+
 def relation_rows(database: Path, relation: str) -> list[tuple]:
     """Every row of ``relation`` in the DuckDB file, read through a short-lived connection."""
     with duckdb.connect(str(database), read_only=True) as connection:

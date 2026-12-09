@@ -8,6 +8,7 @@ Commands::
     ldp pipelines
     ldp snapshots CONFIG
     ldp query CONFIG [CONFIG ...] SQL [--max-rows N] [--snapshot ID | --as-of TIME | --release RN | --live]
+    ldp profile CONFIG [--snapshot ID | --dataset NAME[@vN]] [--json]
     ldp demo [--workdir DIR] [--rows N] [--seed N]
 
     ldp catalog test SPEC                  (catalog.provider)
@@ -82,7 +83,7 @@ DEFAULT_WORKDIR = "ldp_demo"
 DEFAULT_MAX_ROWS = 100
 WRITE_MODES = ("append", "overwrite", "upsert")
 
-CORE_COMMANDS = ("run", "pipelines", "snapshots", "query", "demo")
+CORE_COMMANDS = ("run", "pipelines", "snapshots", "query", "profile", "demo")
 """The commands ``cli.py`` defines itself."""
 
 MODULE_COMMANDS = (
@@ -329,6 +330,50 @@ def _cmd_query(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_profile(args: argparse.Namespace) -> int:
+    from local_data_platform.engine.duckdb import DuckDBEngine
+    from local_data_platform.engine.duckdb.row_filter import quote_identifier
+    from local_data_platform.etl import load_config
+    from local_data_platform.table_profile import profile_relation, profile_text
+
+    config = load_config(args.config)
+    table, _ = _iceberg_table(config, must_exist=True)
+    alias = "profiled"
+    pinned = None
+    with DuckDBEngine() as duck:
+        import duckdb  # DuckDBEngine has just imported it, so it is installed
+
+        if args.dataset is not None:
+            from local_data_platform import datasets
+
+            pinned = datasets.get_version(args.dataset, warehouse=table)
+            duck.register_arrow(datasets.load(pinned), alias)
+            identifier, snapshot_id = pinned.table_identifier, pinned.snapshot_id
+        else:
+            iceberg_table = table.table()
+            current = iceberg_table.current_snapshot()
+            identifier = table.identifier
+            snapshot_id = args.snapshot if args.snapshot is not None else getattr(current, "snapshot_id", None)
+            try:
+                duck.register_iceberg(iceberg_table, alias, snapshot_id=args.snapshot)
+            except ValueError as error:  # an unknown snapshot id; the message lists the ones that exist
+                raise ConfigError(str(error)) from error
+        profile = profile_relation(lambda sql: (duck.query(sql), False), quote_identifier(alias),
+                                   failure=duckdb.Error)
+    shape = f"{profile.row_count} rows, {len(profile.columns)} columns"
+    if args.json:
+        _print(json.dumps({"table": identifier, "snapshot_id": snapshot_id,
+                           "dataset": pinned.ref if pinned is not None else None, **profile.as_dict()}, indent=2))
+    elif pinned is not None:
+        rows_of = f", the rows where {pinned.row_filter}" if pinned.row_filter else ""
+        _print(profile_text(f"Profile of dataset {pinned.ref}, {shape}, from {identifier} at snapshot "
+                            f"{snapshot_id}{rows_of}", profile))
+    else:
+        when = f"at snapshot {snapshot_id}" if snapshot_id is not None else "which has no snapshot yet"
+        _print(profile_text(f"Profile of Iceberg table {identifier} {when}, {shape}", profile))
+    return 0
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     from local_data_platform.demo import run_demo
 
@@ -438,6 +483,24 @@ def build_parser(*, module_commands: bool = True) -> argparse.ArgumentParser:
     when.add_argument("--live", action="store_true",
                       help="read the tables as they are now, which is what ldp query does when no release is named")
     query.set_defaults(handler=_cmd_query)
+
+    profile = commands.add_parser(
+        "profile", parents=[common], help="show what each column of a table holds",
+        description="Show one row for each column of the config's Iceberg table. It has the type, the percentage of "
+                    "nulls, the approximate number of distinct values, the smallest and the largest value, the mean "
+                    "and the quartiles, which DuckDB's SUMMARIZE works out. The distinct count and the quartiles are "
+                    "estimates. With --dataset the config only says where the warehouse is, and the rows are the ones "
+                    "that the pinned version holds. Nothing is written. "
+                    'Needs the duckdb extra: pip install "local-data-platform[duckdb]".')
+    profile.add_argument("config", metavar="CONFIG", help="path to a JSON dataset config")
+    which = profile.add_mutually_exclusive_group()
+    which.add_argument("--snapshot", type=int, metavar="SNAPSHOT_ID",
+                       help="profile this snapshot instead of the current one (ldp snapshots lists them)")
+    which.add_argument("--dataset", metavar="NAME[@vN]",
+                       help="profile the rows that a pinned dataset version holds, such as churn_train@v1, or the "
+                            "latest version when no number is given (ldp datasets list lists them)")
+    profile.add_argument("--json", action="store_true", help="print the profile as JSON on stdout")
+    profile.set_defaults(handler=_cmd_profile)
 
     demo = commands.add_parser("demo", parents=[common], help="run the offline end-to-end demo",
                                description="Generate synthetic taxi rides and walk through every feature.")

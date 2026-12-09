@@ -2036,12 +2036,16 @@ def refused(served: LakeTools, tool: str, **arguments):
     return outcome.data["error"]
 
 
-def test_the_eight_tools_have_schemas_that_carry_the_limits_of_the_server(tools):
+def test_the_nine_tools_have_schemas_that_carry_the_limits_of_the_server(tools):
     specs = {spec.name: spec for spec in tools.tool_specs()}
 
-    assert sorted(specs) == sorted(["list_tables", "describe_table", "query", "sample_rows", "table_history",
-                                    "get_dataset", "list_metrics", "query_metric"])
+    assert sorted(specs) == sorted(["list_tables", "describe_table", "query", "sample_rows", "profile_table",
+                                    "table_history", "get_dataset", "list_metrics", "query_metric"])
     assert specs["list_metrics"].input_schema == {"type": "object", "properties": {}, "additionalProperties": False}
+    profile = specs["profile_table"]
+    assert profile.input_schema["required"] == ["table"] and profile.input_schema["additionalProperties"] is False
+    assert sorted(profile.input_schema["properties"]) == ["table"]
+    assert "At most 50 columns are returned" in profile.description and "after 10 seconds" in profile.description
     schema = specs["query_metric"].input_schema
     assert schema["required"] == ["metrics"] and schema["additionalProperties"] is False
     assert sorted(schema["properties"]) == ["by", "end", "filters", "grain", "max_rows", "metrics", "start"]
@@ -2831,13 +2835,13 @@ def test_a_folder_with_no_metrics_file_is_not_a_warning_for_the_catalog(lake, ca
     assert "Could not read the metrics" not in caplog.text
 
 
-def test_a_tool_that_does_not_exist_is_refused_with_the_names_of_the_eight_that_do(tools):
+def test_a_tool_that_does_not_exist_is_refused_with_the_names_of_the_nine_that_do(tools):
     outcome = ask(tools, "list_everything")
 
     assert not outcome.ok and outcome.status == "rejected"
     assert outcome.data["error"]["message"] == (
         "unknown tool 'list_everything'; the tools are list_tables, describe_table, query, sample_rows, "
-        "table_history, get_dataset, list_metrics, query_metric")
+        "profile_table, table_history, get_dataset, list_metrics, query_metric")
 
 
 def test_an_optional_list_may_be_empty_and_a_required_one_may_not(tools):
