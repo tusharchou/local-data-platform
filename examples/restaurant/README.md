@@ -16,7 +16,7 @@ This is the `warehouse` layer. It is the first layer of an example that the late
 `--layer` runs one layer, and the layers that it needs first. Without the `dbt` or the `excel`
 extra, `run.py` says which one to install and exits with 1. The design is in [PRD.md](PRD.md), and the
 [warehousing guide](../../docs/warehousing.md) does the same steps by hand with the `ldp` commands. The second layer,
-`orchestration`, is [below](#the-orchestration-layer), and the third, `gold`, is [below that](#the-gold-layer). The [gold layer guide](../../docs/gold.md) does the steps of the third layer by hand. The fourth, `monitoring`, is [after that](#the-monitoring-layer), and the [monitoring guide](../../docs/monitoring.md) does its steps by hand. The fifth, `bi`, is [the last one](#the-bi-layer), and the [reporting guide](../../docs/reporting.md) does its steps by hand.
+`orchestration`, is [below](#the-orchestration-layer), and the third, `gold`, is [below that](#the-gold-layer). The [gold layer guide](../../docs/gold.md) does the steps of the third layer by hand. The fourth, `monitoring`, is [after that](#the-monitoring-layer), and the [monitoring guide](../../docs/monitoring.md) does its steps by hand. The fifth, `bi`, is [after that](#the-bi-layer), and the [reporting guide](../../docs/reporting.md) does its steps by hand. The sixth, `insights`, is [the last one](#the-insights-layer), and the [insights guide](../../docs/insights.md) does its steps by hand.
 
 ## What happens
 
@@ -148,8 +148,8 @@ period      entities_at_start  churned  churn_rate  active_entities
 `cohort_retention` has 21 rows. The 68 customers whose first order was in January ordered again in February for 52 of them
 (76.5 percent) and in June for 37 of them (54.4 percent). `tests/test_insights_cohorts.py` works the rows out again in
 plain Python from the generator's orders, after batch 1 and after batch 2, and `tests/test_restaurant_insights.py` compares
-them with `churn_by_month` and with the metric, with dbt. `run.py` does not copy the insights into the work folder, so
-the layers of the walkthrough are as they were.
+them with `churn_by_month` and with the metric, with dbt. Only [the insights layer](#the-insights-layer) copies the
+insights into the work folder, so the layers before it are as they were.
 
 ### The churn training set as an insight
 
@@ -183,7 +183,7 @@ again, with later orders, makes the table again, and a pinned version keeps load
 ```bash
 ldp datasets pin ldp_demo/restaurant/insights/churn_training.json churn_train --filter "split = 'train'"
 ldp datasets pin ldp_demo/restaurant/insights/churn_training.json churn_test --filter "split = 'test'"
-ldp datasets export churn_train churn_train.csv --format csv --warehouse ldp_demo/restaurant/warehouse
+ldp datasets export churn_train ldp_demo/restaurant/out/churn_train.csv --format csv --warehouse ldp_demo/restaurant/warehouse
 ```
 
 The first command pins 277 rows and the second 79. The file has a header and 277 lines, one for each row of the train
@@ -202,7 +202,8 @@ notebook stops if a customer is in both splits. No extra installs scikit-learn, 
 carries on.
 
 The notebook reads a project that has the three insights run and the two splits pinned. If you ran the commands above in
-this order, `ldp_demo/restaurant` is that project. From a clean clone these commands make it.
+this order, `ldp_demo/restaurant` is that project. From a clean clone, `make demo-insights` makes it in one command, with
+the three insights over the events as well, and these commands make it by hand.
 
 ```bash
 make demo-warehouse
@@ -375,8 +376,8 @@ Seven checks hold a day back before it is written. A file that stops at noon fai
 has to be within 6 hours of the end of the window. A platform that is not `ios` or `android`, a cart with a quantity
 below 1, an event with no id and an empty file each fail a check of their own, and the day loads when the file is fixed.
 `tests/test_app_events.py` works the numbers of this section out again in plain Python from the generator's events, and
-`tests/test_jsonl_source.py` tests the source. `run.py` does not copy the events into the work folder, so the layers of
-the walkthrough are as they were.
+`tests/test_jsonl_source.py` tests the source. Only [the insights layer](#the-insights-layer) copies the events into the
+work folder, and it loads three days of them, so the layers before it are as they were.
 
 ### The sessions, the funnel and the replies as insights
 
@@ -427,8 +428,8 @@ latest day of the data, so its `complete` is false in the sessions and in the re
 because later events can still change them.
 
 `tests/test_insights_events.py` works the rows of all three out again in plain Python, from the generator's events and
-from events that it makes up, and runs these configs on the generated events with no dbt. `run.py` does not copy the
-insights into the work folder, so the layers of the walkthrough are as they were.
+from events that it makes up, and runs these configs on the generated events with no dbt. [The insights
+layer](#the-insights-layer) runs all six in one command.
 
 ## The tables
 
@@ -749,6 +750,43 @@ report back when its data is stale, builds a folder into a site, and sends a rep
 morning. The [dashboard guide](../../docs/dashboard.md) describes the live page, and the
 [BI tool recipes](../../docs/bi_tools.md) open the DuckDB file in Superset, Metabase and Evidence.
 
+## The insights layer
+
+```bash
+python examples/restaurant/run.py --workdir ldp_demo/restaurant --layer insights   # or: make demo-insights
+```
+
+The sixth layer answers the questions that a data scientist is asked first, on the orders and on the events of the app. It
+needs the `duckdb` extra and no other, because the insights read the raw tables, so it has no dbt step and no Excel file,
+and without DuckDB it prints the install command and exits with 1. It needs no layer before it, so it starts from a clean
+folder as the others do. It is offline, starts no process, and takes about 2 seconds.
+
+| Step | What the platform does | Where |
+|---|---|---|
+| 1. The raw orders | The orders to the end of July, which is Friday 31 July, load in two batches into `raw.orders`, 853 rows | `warehouse/`, `config/` |
+| 2. The app events | `ldp backfill` loads the events of 1 to 3 August as three windows. Asking for 2 August again finds the window published and writes nothing. The table holds 479 lines of 465 different events | `events/`, `landing/events/` |
+| 3. Six insights | `ldp run` makes `churn_rate`, `cohort_retention`, `churn_training`, `app_sessions`, `app_funnel` and `message_replies` in the `gold` namespace, each with its contract and its checks | `insights/` |
+| 4. Two answers | `ldp query` reads the churn of each month and the funnel of the three days. 89 sessions opened the app and 13 of them placed an order | |
+| 5. The training set | `ldp datasets pin` keeps the train split, 277 rows of 99 customers, as `churn_train@v1`, and the test split, 79 rows of 27 customers, as `churn_test@v1` | `warehouse/.ldp/datasets/` |
+| 6. A file for a model | `ldp datasets export` writes `churn_train@v1` as a CSV file with a header and 277 lines | `out/churn_train.csv` |
+
+The layer ends with a table of the rows and the snapshots of every table that it wrote. The work folder is the project that
+[the churn notebook](#the-churn-notebook) reads, so `make notebook` opens it next. These commands go on from it.
+
+```bash
+ldp profile ldp_demo/restaurant/insights/churn_training.json --dataset churn_train@v1
+ldp insights show funnel
+ldp insights render ldp_demo/restaurant/insights/app_funnel.json
+ldp datasets list --warehouse ldp_demo/restaurant/warehouse
+python examples/restaurant/notebooks/churn.py --workdir ldp_demo/restaurant
+```
+
+The [insights guide](../../docs/insights.md) does the same steps by hand with the `ldp` commands, and goes on to the
+parameters of a template, the point in time features, a profile, the notebook and a table of your own. It says plainly what
+insights cannot do. `tests/test_restaurant_insights.py` runs the layer with every process made to fail, so it shows that the
+layer needs no dbt, and it checks every number that the layer prints against plain Python that works it out again from the
+generator.
+
 ## Files
 
 | Path | What it is |
@@ -758,16 +796,16 @@ morning. The [dashboard guide](../../docs/dashboard.md) describes the live page,
 | `dbt/` | The dbt project: `dbt_project.yml`, `profiles.yml`, `ldp_dbt.json`, the models, `schema.yml` and a singular test |
 | `workflows/` | The daily workflow, `daily_orders.json`, and the two windowed configs it runs, `orders.json` and `order_lines.json`. They read the files of `drops/` |
 | `reports/` | The two report files of the bi layer, `daily_sales.json` and `weekly_review.json`, which `run.py` copies into the work folder |
-| `events/` | The config of the app events, `app_events.json`, which loads the files of `landing/events` into `raw.app_events`. `run.py` does not copy it |
-| `insights/` | The six insight configs. `churn_rate.json`, `cohort_retention.json` and `churn_training.json` read `config/orders.json`, and `app_sessions.json`, `app_funnel.json` and `message_replies.json` read `events/app_events.json`. `run.py` does not copy them |
+| `events/` | The config of the app events, `app_events.json`, which loads the files of `landing/events` into `raw.app_events`. `run.py` copies it for the insights layer only |
+| `insights/` | The six insight configs. `churn_rate.json`, `cohort_retention.json` and `churn_training.json` read `config/orders.json`, and `app_sessions.json`, `app_funnel.json` and `message_replies.json` read `events/app_events.json`. `run.py` copies them for the insights layer only |
 | `notebooks/` | `churn.py`, the marimo notebook of [the churn notebook](#the-churn-notebook). `run.py` does not copy it, and it writes nothing |
 | `run.py` | The narrated walkthrough |
 | `webhook_stub.py` | A stub of a Slack webhook on 127.0.0.1 for the bi layer. It can also run on its own |
 | `airflow_dag.py` | A one-task Airflow 3 DAG that loads the daily drops, one data interval at a time. [The Airflow guide](../../docs/airflow.md) runs it |
 | `PRD.md` | The product requirements, and the tables of the example |
 
-The work folder gets `landing/`, `warehouse/`, `config/`, `dbt/`, `workflows/`, `reports/`, `drops/` and `out/`, `site/` when the
-bi layer builds it, `.ldp/` when a scheduler ticks, a monitor sends an alert or a report is built or sent, `status.html` when the
+The work folder gets `landing/`, `warehouse/`, `config/`, `dbt/`, `workflows/`, `reports/`, `drops/` and `out/`, `events/` and
+`insights/` when the insights layer copies them, `site/` when the bi layer builds it, `.ldp/` when a scheduler ticks, a monitor sends an alert or a report is built or sent, `status.html` when the
 monitoring layer ends, and a marker file. `run.py` clears those folders on each run, and refuses a folder that it did not create.
 
 ## Tests
@@ -781,7 +819,9 @@ runs it) and checks the numbers above, a batch with a duplicate order, `ldp dbt 
 gate, the release and the metrics against numbers that it works out in plain Python from the generated data.
 `tests/test_insights_cohorts.py` runs the two insights on the generated orders with no dbt,
 `tests/test_insights_training.py` does the same for the training set, and
-`tests/test_restaurant_insights.py` compares the three with the model and the metric with dbt.
+`tests/test_restaurant_insights.py` runs the insights layer with no dbt and checks everything that it prints against plain
+Python, and compares the three insights of the orders with the model and the metric with dbt. `tests/test_docs_insights.py`
+runs every command of the insights guide.
 `tests/test_insights_events.py` runs the three insights over the app events on the generated events with no dbt.
 `tests/test_notebook.py` runs the churn notebook as a script and with marimo's own runner on a project that it builds with no dbt, and checks the Makefile targets of the notebook.
 `tests/test_restaurant_monitoring.py` runs the monitoring layer offline, without dbt in every job and with dbt in the `dbt`

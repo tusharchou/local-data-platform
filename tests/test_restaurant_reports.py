@@ -333,7 +333,7 @@ def test_without_dbt_the_layer_says_so_and_exits_with_1_and_leaves_the_folder_al
 
 
 def test_the_layers_are_in_order_and_the_bi_layer_runs_no_other_layer_first(capsys):
-    assert run.LAYERS == ("warehouse", "orchestration", "gold", "monitoring", "bi")
+    assert run.LAYERS == ("warehouse", "orchestration", "gold", "monitoring", "bi", "insights")
     assert run.LAYER_NEEDS["bi"] == ()
     with pytest.raises(SystemExit):
         run.main(["--help"])
@@ -391,7 +391,7 @@ def test_the_prd_and_the_readme_of_the_example_describe_the_bi_layer():
     assert "| `bi` | Delivered." in row and "Slack reports, dashboards |" in row
     assert "#97" in prd
     assert "\n## The bi layer\n" in readme and "--layer bi" in readme and "make demo-bi" in readme
-    assert "[the last one](#the-bi-layer)" in readme
+    assert "[after that](#the-bi-layer)" in readme and "[the last one](#the-insights-layer)" in readme
     assert "The reports keep the default time zone, UTC." in readme and '"timezone": "Asia/Kolkata"' in readme
     for path in ("reports/", "webhook_stub.py"):
         assert f"| `{path}` |" in readme

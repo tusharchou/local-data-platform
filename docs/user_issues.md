@@ -17,11 +17,11 @@ tags:
 
 ---
 tags:
-  - Status - Planned
+  - Status - Done
   - Theme - General
 ---
 ### <a href="https://github.com/tusharchou/local-data-platform/issues/89" target="_blank">#89 - Event driven User behaviour Analysis</a>
-*Status: Planned | Theme: General*
+*Status: Done | Theme: General*
 
 > **Is your feature request related to a problem? Please describe.** User behaviour analysis can be a difficult problem to solve as the application conv...
 

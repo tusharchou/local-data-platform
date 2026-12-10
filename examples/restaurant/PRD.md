@@ -95,8 +95,10 @@ one layer. This table says which feature of the requirements above each mileston
 | 0.1.4 Self Serving Gold Layer | `gold` | The data mart (#97). The gold tables have an owner, a meaning and a gate, they publish together as a release, and the metrics are defined once. A faulty batch is stopped before it is written, and the tables reach people as an Excel file, a DuckDB file and a catalog page. The scheduled refresh is the `gold` task of `workflows/daily_orders.json` | Validation, metadata management, key metrics |
 | 0.1.5 Monitoring | `monitoring` | The orders table carries an SLA, and `ldp monitor` checks it between runs. A late table, a short batch, a new column and a day of low revenue each raise an alert, a fresh night resolves them, and `ldp status` shows every pipeline on one screen | Anomaly alerts, pipeline health |
 | 0.1.6 Business Intelligence Reporting Dashboarding | `bi` | Delivered. A daily report and a weekly review on the gold tables, whose tiles name the metrics. They are built into a site that opens with no network, with a data health panel on every page. The daily report goes to Slack once for each day, a second send is skipped, and the gold tables reach BI tools as one DuckDB file. The live dashboard shows the same reports | Slack reports, dashboards |
+| 0.1.7 Data Science Insights | `insights` | The orders and the events of the app become six insights, which are churn, cohort retention, a churn training set, sessions, a funnel and reply rates, and each is a gold table with a contract and checks. The training set has a split that never moves, and it is pinned and exported as a CSV file | Dashboards, user behaviour |
 
-The anomaly alerts and the Slack reports are issues of their own, in 0.1.5 and 0.1.6, and they link #97.
+The anomaly alerts and the Slack reports are issues of their own, in 0.1.5 and 0.1.6, and they link #97. The events of the
+app and the insights over them are #89, in 0.1.7.
 
 ### 4. Iceberg Configuration
 - Enable time travel and schema evolution.

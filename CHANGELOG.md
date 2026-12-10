@@ -6,7 +6,65 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-Work towards 0.1.7 Data Science Insights, see `docs/roadmap.md`.
+Work towards 0.1.7 Data Science Insights, see `docs/roadmap.md`. An insight is a dataset config that names a template,
+the tables that it reads and its parameters, and `ldp run` writes it as a gold table that has a contract and passes
+quality checks. There are seven templates, which are `activity`, `churn`, `retention`, `sessions`, `funnel`,
+`reply_rate` and `churn_training`, and `ldp insights list`, `show` and `render` say what each one takes and print its
+SQL. A `JSONL` source loads the events of an app one day at a time into a partitioned table, `ldp datasets pin` and
+`ldp datasets export` keep and hand over a churn training set whose split never moves, `ldp profile` shows what each
+column of a table holds, and a marimo notebook goes on to a first model. The guide is `docs/insights.md`, and
+`make demo-insights` runs the example.
+
+### Added
+
+- Insight templates (#183). A dataset config can say `metadata.insight` where it would say `metadata.source`. It names a
+  template, the config of each table that the template reads and a value for each parameter, and `Config.from_dict`
+  expands it into a `DUCKDB` source with `inputs` and the rendered SQL, so `ldp run`, `ldp plan`, `ldp query`,
+  `ldp gold build`, workflows, monitors and `ldp status` run it with no change. A parameter has a kind, which is
+  `column`, `choice`, `integer`, `number`, `boolean` or `string`, and the kind decides how a value is written into the
+  SQL, so no value can end the query that it is in. The contract and the quality checks of the template go under the
+  `docs` and the `quality` of the config, a failing check holds the run back with exit status 3, and a target with no
+  `write_mode` overwrites its table. The `activity` template counts the events and the active entities of each period
+  and marks the latest period as not complete. `ldp insights list`, `show` and `render` list the templates, say what one
+  takes and returns, and print the SQL that `ldp run` gives to DuckDB, and `register_template` adds a template of your
+  own.
+- Churn and cohort retention (#184). The `churn` template says for each period how many of the entities that were active
+  in the period before were not active in this one, and `retention` follows each cohort, which is the entities that were
+  first active in the same period. Both take `entity`, `time`, `grain` and `min_events`, and both leave out the latest
+  period. `examples/restaurant/insights` has `churn_rate.json` and `cohort_retention.json` on the orders, and for every
+  complete month `churn_rate` gives the numbers of the dbt model `churn_by_month` and of the `churn_rate` metric.
+- Client events (#185). The new source format `JSONL` reads files of newline-delimited JSON, one event on each line, and
+  `columns` fixes the type of a column in every file. A day is a window, so `ldp backfill` loads the days that are
+  missing and skips a day that has run. The route `JSONL` to `ICEBERG` writes a table that is partitioned by
+  `day(event_ts)`, so an event that arrives after midnight lands on the day it happened. `generate.py --events` and
+  `examples/restaurant/events/app_events.json` are the example.
+- Sessions, a funnel and reply rates (#186). The `sessions`, `funnel` and `reply_rate` templates read a table of events.
+  A session is a run of the events of one entity with no gap of more than `gap_minutes`, a funnel counts the sessions
+  that reached each step of an ordered list, in order, and `reply_rate` counts the messages that were answered within
+  `within_minutes`. An event that was delivered twice counts once. A parameter can be a list of strings, which is the
+  new kind `strings`, and it can name another parameter that it may not equal.
+- A churn training set (#187). The `churn_training` template has a row for each entity that was active in a period, as
+  of the start of the next one, with five features that are worked out from the events before that moment, the label
+  `churned`, and a `split` that belongs to the entity. The split is `md5_number_lower` of the seed and the entity,
+  modulo 100, so an entity is in the same split in every period and every run, and later events never move it.
+  `ldp datasets pin` keeps a version of each split. The roadmap named `md5_number`, which is a signed number on DuckDB
+  1.1 and an unsigned one on 1.5 and 2.0, and `md5_number_lower` is an unsigned 64-bit number with the same value on all
+  of them.
+- A churn notebook (#188). `examples/restaurant/notebooks/churn.py` is a marimo notebook that goes from the churn and
+  retention tables to a first model of who churns. It scores a rule that is written in SQL on the test split and, when
+  scikit-learn is installed, a logistic regression. The same file runs as a script with `--workdir`, prints five lines,
+  the sizes of the two splits and the scores, and exits with 0, so the test job of CI runs it. `make notebook` opens it
+  in the marimo editor and `make notebook-ipynb` writes a Jupyter copy. It needs the `notebook` extra and no other.
+- Table profiles (#189). `ldp profile CONFIG` prints the type, the share of nulls, the approximate number of different
+  values, the smallest and the largest value, the mean and the quartiles of each column of a table, with `--json`,
+  `--snapshot ID` for an earlier snapshot and `--dataset NAME@vN` for a pinned version. The `profile_table` tool of
+  `ldp mcp` gives an agent the same profile in the sandbox, with its audit record.
+- `make demo-insights`, the insights guide and the contract. `examples/restaurant/run.py --layer insights` loads the
+  orders and three days of app events, one of them asked for again and skipped, runs the six insights, pins the churn
+  training set and exports its train split as a CSV file, offline and with no dbt. `make demo-all` runs it.
+  `docs/insights.md` is a Learn chapter on the restaurant example, in nine parts, and every command in it runs in the
+  test suite. `docs/design/v0_1_7.md` is the contract of the milestone, with a table of what is implemented, and
+  `docs/api.md` documents the entry points of the insights and the profile modules.
 
 ## [0.1.6] - 2026-12-07
 

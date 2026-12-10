@@ -246,7 +246,9 @@ their own `ldp` subcommands (`ldp --help` lists them).
   restaurant's nightly drops run as a workflow, with a backfill and a scheduler tick), `make demo-monitor` (the
   orders watched through a late table, a short batch, a new column and a revenue drop, with alerts), `make demo-bi`
   (two reports of the gold tables built into a site, and a daily message sent to a stub of Slack, needs the `dbt`
-  extra), and, with [scala-cli](https://scala-cli.virtuslab.org) installed, `make demo-spark` and `make demo-rest`.
+  extra), `make demo-insights` (churn, retention, sessions, a funnel and a pinned churn training set from the
+  orders and the app events, needs the `duckdb` extra), and, with [scala-cli](https://scala-cli.virtuslab.org)
+  installed, `make demo-spark` and `make demo-rest`.
 - Run the real-world examples in
   [`examples/`](https://github.com/tusharchou/local-data-platform/tree/main/examples): NEAR
   blockchain transactions and NYC yellow-taxi trips.
