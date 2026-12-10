@@ -798,8 +798,8 @@ def test_the_changelog_lists_the_milestone():
     # under Unreleased until the release pull request, and under its own version after it
     section_of_milestone = changelog.split("0.1.7 Data Science Insights", 1)[1].split("\n## [", 1)[0]
 
-    # The pull requests of the milestone, and then the last item, which names no number of its own.
-    for number in range(183, 190):
+    # The pull requests of the milestone, and the last one, which could not name itself when it was written.
+    for number in range(183, 191):
         assert f"(#{number})" in section_of_milestone, number
     for words in ("metadata.insight", "ldp insights list", "`JSONL`", "ldp backfill", "`md5_number_lower`",
                   "`md5_number`", "`churn_training`", "marimo", "make notebook", "ldp profile", "`profile_table`",
@@ -813,12 +813,9 @@ def test_the_contract_has_a_state_for_each_item_and_names_files_that_exist():
     rows = re.findall(r"^\| (I\d+) \| (.+) \|$", status, flags=re.MULTILINE)
 
     assert [name for name, _ in rows] == [f"I{number}" for number in range(1, 9)]
-    # Each item that is a pull request says which, and the last one does not, as the contract of 0.1.6 did not for its
-    # last item until the release pull request that came after it.
-    assert all(re.match(r"Done \(#\d+\), with ", state) for name, state in rows if name != "I8")
-    assert [int(re.match(r"Done \(#(\d+)\)", state).group(1)) for name, state in rows if name != "I8"] == list(
-        range(183, 190))
-    assert dict(rows)["I8"].startswith("Done, with ")
+    # Each item says which pull request it was.
+    assert all(re.match(r"Done \(#\d+\), with ", state) for _, state in rows), "each item is a pull request"
+    assert [int(re.match(r"Done \(#(\d+)\)", state).group(1)) for _, state in rows] == list(range(183, 191))
     for name in sorted(set(re.findall(r"`(tests/[\w/.]+)`", text))):
         assert (REPO_ROOT / name).exists(), name
     table = section(text, "What the milestone adds")

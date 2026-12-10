@@ -4,7 +4,7 @@ Local Data Platform aims to be a full data platform in a box. Each milestone add
 
 One dataset makes the whole journey. `examples/restaurant` starts in 0.1.2 as the sales, customers, menus and reviews of a small restaurant group. Every later milestone extends the same example, so you can follow the same rows from a raw file to a dashboard and a plain-English answer.
 
-**Version numbers.** From 0.1.1 on, the package version equals the milestone number. 0.1.6 is the current release, and 0.1.1 was made from PR #117. Milestone 0.1.7 ships as package 0.1.7, and so on up to 0.2.0 Cloud Integration. APIs deprecated in 0.1.1 are removed in 0.2.0.
+**Version numbers.** From 0.1.1 on, the package version equals the milestone number. 0.1.7 is the current release, and 0.1.1 was made from PR #117. Milestone 0.1.8 ships as package 0.1.8, and so on up to 0.2.0 Cloud Integration. APIs deprecated in 0.1.1 are removed in 0.2.0.
 
 **Sizes.** Sizes are estimates in engineer-days for one engineer working with an AI assistant, before review cycles. A small issue (S) is 1.5 days, a medium one (M) is 5 days and a large one (L) is 11 days. The whole plan comes to about 288 engineer-days.
 
@@ -18,7 +18,7 @@ One dataset makes the whole journey. `examples/restaurant` starts in 0.1.2 as th
 | 0.1.4 Self Serving Gold Layer | Gold tables with owners and docs, releases, metrics, a catalog and exports | `make demo-gold` | 31 | Released |
 | 0.1.5 Monitoring | SLAs, freshness, volume, schema and metric monitors, alerts and `ldp status` | `make demo-monitor` | 25.5 | Released |
 | 0.1.6 Business Intelligence Reporting Dashboarding | Offline HTML reports, Slack delivery, a live dashboard and BI tool recipes | `make demo-bi` | 27 | Released |
-| 0.1.7 Data Science Insights | Churn, retention, funnels, sessions, training sets and a notebook | `make demo-insights` | 29.5 | Planned |
+| 0.1.7 Data Science Insights | Churn, retention, funnels, sessions, training sets and a notebook | `make demo-insights` | 29.5 | Released |
 | 0.1.8 LLM | Catalog search and `ldp ask`, text to SQL that corrects itself | `make demo-ask` | 34 | Planned |
 | 0.1.9 Launch Documentation | The Learn path, generated reference pages, onboarding and contributor setup | `make docs-test` | 34 | Planned |
 | 0.2.0 Cloud Integration | Profiles, cloud catalogs and storage, Snowflake and one container image | `make demo-cloud` | 38 | Planned |
@@ -374,6 +374,8 @@ ldp dashboard --config ldp_demo/restaurant/config --reports ldp_demo/restaurant/
 - If time runs short, the live dashboard is the issue that moves to 0.1.7.
 
 ## 0.1.7 Data Science Insights
+
+Released as 0.1.7.
 
 **Goal.** Turn the tables a learner or a small business already loads into the answers a data scientist is asked for first. That means churn, cohort retention, funnels, sessions and reply rates, plus training sets with stable train and test splits and no leakage. Everything runs from `ldp` or a notebook on a laptop, and every result is an ordinary quality-checked Iceberg table or a pinned dataset, so the scheduler, monitors, reports and agents from earlier milestones pick it up.
 

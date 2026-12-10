@@ -10,13 +10,20 @@ It's for learning how a lakehouse works, for building and testing pipelines loca
 for cloud infrastructure, and for giving agents and notebooks safe, reproducible access to the
 tables you build.
 
-> **Status.** This is version 0.1.6, the Business Intelligence Reporting Dashboarding milestone. It adds
-> reports, which are JSON files of the kind `Report` that `ldp report check` runs and `ldp report build`
-> writes as one HTML page or as a site, a data health panel on every report and a freshness rule that holds
-> a report back, `ldp report send` to Slack, a webhook or a file once for each window, a `report` task for
-> the scheduler, a Google Sheet that stays in sync, `ldp gold duckdb --views`, and `ldp dashboard` with the
-> `notebook` extra (see [Reports and dashboards](#reports-and-dashboards)), with a
-> [guide](docs/reporting.md). Version 0.1.5 added an SLA in the config of a table,
+> **Status.** This is version 0.1.7, the Data Science Insights milestone. It adds insights, which are
+> dataset configs that name a SQL template and that `ldp run` writes as gold tables with a contract and
+> quality checks, seven templates that cover activity, churn, cohort retention, sessions, a funnel, reply
+> rates and a churn training set, `ldp insights list`, `show` and `render`, a `JSONL` source for the
+> events of an app, `ldp datasets pin` and `ldp datasets export` for a training set whose split never
+> moves, `ldp profile` and the `profile_table` tool of `ldp mcp`, and a marimo notebook that goes on to a
+> first model (see [Data science insights](#data-science-insights)), with a
+> [guide](docs/insights.md). Version 0.1.6 added reports, which are JSON files of the kind `Report` that
+> `ldp report check` runs and `ldp report build` writes as one HTML page or as a site, a data health panel
+> on every report and a freshness rule that holds a report back, `ldp report send` to Slack, a webhook or
+> a file once for each window, a `report` task for the scheduler, a Google Sheet that stays in sync,
+> `ldp gold duckdb --views`, and `ldp dashboard` with the `notebook` extra (see
+> [Reports and dashboards](#reports-and-dashboards)), with a [guide](docs/reporting.md). Version 0.1.5
+> added an SLA in the config of a table,
 > `ldp monitor` with freshness, volume, schema and metric monitors, alerts to Slack, a webhook or a file
 > when a monitor changes state and when it recovers, `ldp status` as one screen for every pipeline, the
 > SLA verdict of a table for agents in `ldp mcp`, and `ldp maintain --system` to keep the `_ldp` history
@@ -43,7 +50,7 @@ tables you build.
 `ldp` needs Python 3.12 or newer. Install it from PyPI, preferably in a virtual environment:
 
 ```bash
-pip install "local-data-platform[duckdb]>=0.1.6"
+pip install "local-data-platform[duckdb]>=0.1.7"
 
 ldp demo --workdir ldp_demo
 ```
@@ -1983,16 +1990,24 @@ in each release, and the [contributing guide](docs/contributing.md) to get invol
   token and no PDF or PNG of a page, and a report that goes out every morning from a laptop does not go out on a morning
   that the laptop was off. The [reporting guide](docs/reporting.md) lists what else reports cannot do.
 - **The dashboard has no login.** It listens on 127.0.0.1 only, which is enough for a laptop and not for a shared machine.
+- **An insight is a table that a run makes again.** It reads all of its input and overwrites its table, so it is as
+  fresh as its last run. Churn, retention and the training set leave out the latest period, and the other templates mark
+  it as not complete.
+- **Churn is a gap and not a cancellation.** A customer churns in a month in which they did not order after a month in
+  which they did, and an entity is one column, so an id that a person has twice counts twice. There is no template that
+  reads a status such as a cancelled subscription.
+- **The library does not train a model.** It makes the data reproducible and the split never moves, and a model is the
+  work of the notebook. There is no `ldp train`, and scikit-learn is never a dependency. The
+  [insights guide](docs/insights.md) lists what else insights cannot do.
 
 ## Roadmap
 
 From 0.1.1 on, the package version equals the milestone number. Each milestone adds the next layer
-of a data platform, and every layer runs on a laptop first. 0.1.6 Business Intelligence Reporting Dashboarding is
-released, and the milestones after it are in this table.
+of a data platform, and every layer runs on a laptop first. 0.1.7 Data Science Insights is released, and the
+milestones after it are in this table.
 
 | Version | Milestone | What it adds |
 |---|---|---|
-| 0.1.7 | Data Science Insights | Churn, retention, funnels, sessions, training sets and a notebook |
 | 0.1.8 | LLM | Catalog search and `ldp ask`, text to SQL that corrects itself |
 | 0.1.9 | Launch Documentation | The Learn path, generated reference pages, onboarding and contributor setup |
 | 0.2.0 | Cloud Integration | Profiles, cloud catalogs and storage, Snowflake and one container image |
