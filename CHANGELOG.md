@@ -6,14 +6,18 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-Work towards 0.1.7 Data Science Insights, see `docs/roadmap.md`. An insight is a dataset config that names a template,
+Work towards 0.1.8 LLM, see `docs/roadmap.md`.
+
+## [0.1.7] - 2026-12-10
+
+Milestone 0.1.7 Data Science Insights, see `docs/roadmap.md`. An insight is a dataset config that names a template,
 the tables that it reads and its parameters, and `ldp run` writes it as a gold table that has a contract and passes
 quality checks. There are seven templates, which are `activity`, `churn`, `retention`, `sessions`, `funnel`,
 `reply_rate` and `churn_training`, and `ldp insights list`, `show` and `render` say what each one takes and print its
 SQL. A `JSONL` source loads the events of an app one day at a time into a partitioned table, `ldp datasets pin` and
 `ldp datasets export` keep and hand over a churn training set whose split never moves, `ldp profile` shows what each
 column of a table holds, and a marimo notebook goes on to a first model. The guide is `docs/insights.md`, and
-`make demo-insights` runs the example.
+`make demo-insights` runs the example. The release tag for this version is `v0.1.7`.
 
 ### Added
 
@@ -59,9 +63,9 @@ column of a table holds, and a marimo notebook goes on to a first model. The gui
   values, the smallest and the largest value, the mean and the quartiles of each column of a table, with `--json`,
   `--snapshot ID` for an earlier snapshot and `--dataset NAME@vN` for a pinned version. The `profile_table` tool of
   `ldp mcp` gives an agent the same profile in the sandbox, with its audit record.
-- `make demo-insights`, the insights guide and the contract. `examples/restaurant/run.py --layer insights` loads the
-  orders and three days of app events, one of them asked for again and skipped, runs the six insights, pins the churn
-  training set and exports its train split as a CSV file, offline and with no dbt. `make demo-all` runs it.
+- `make demo-insights`, the insights guide and the contract (#190). `examples/restaurant/run.py --layer insights` loads
+  the orders and three days of app events, one of them asked for again and skipped, runs the six insights, pins the
+  churn training set and exports its train split as a CSV file, offline and with no dbt. `make demo-all` runs it.
   `docs/insights.md` is a Learn chapter on the restaurant example, in nine parts, and every command in it runs in the
   test suite. `docs/design/v0_1_7.md` is the contract of the milestone, with a table of what is implemented, and
   `docs/api.md` documents the entry points of the insights and the profile modules.
