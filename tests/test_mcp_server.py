@@ -1864,11 +1864,13 @@ def test_example_agent_client_over_stdio(tmp_path):
                  "6. query", "8. get_dataset", "9. list_metrics", "10. query_metric",
                  "11. things an agent must not be able to do"):
         assert step in out
+    assert "hint: " in out and "context: LINE 1: " in out
     assert "read release r1" in out and "a filter was not kept" not in out
     records = (tmp_path / "lake" / "mcp_audit.jsonl").read_text().splitlines()
-    # Steps 1-11 make 18 calls: 14 of the tables, list_metrics, query_metric, and a metric that does not exist and a
-    # filter that is SQL. When DuckDB's iceberg extension is installed the tables are served natively, get_dataset
-    # returns SQL, and the client re-reads the pinned snapshot with one more query.
+    # Steps 1-11 make 19 calls: 15 of the tables, which include a query with a typo in the table name, list_metrics,
+    # query_metric, and a metric that does not exist and a filter that is SQL. When DuckDB's iceberg extension is
+    # installed the tables are served natively, get_dataset returns SQL, and the client re-reads the pinned snapshot
+    # with one more query.
     native = "access=native" in out
     assert native == ("re-read through the pinned snapshot" in out)
-    assert len(records) == (19 if native else 18)
+    assert len(records) == (20 if native else 19)

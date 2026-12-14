@@ -7,7 +7,8 @@ carry this server's row cap. Tool calls run in a worker thread, so a long query 
 blocks the event loop; the sandbox serializes them.
 
 Each tool result carries the JSON both as ``structuredContent`` and as one text block.
-A failed call comes back with ``isError: true`` and ``{"error": {"type", "message"}}``.
+A failed call comes back with ``isError: true`` and ``{"error": {"type", "message"}}``, and a query that DuckDB
+rejects also has the ``hint`` and the ``context`` that DuckDB wrote.
 """
 
 from __future__ import annotations

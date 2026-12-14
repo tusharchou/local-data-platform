@@ -42,7 +42,7 @@ from local_data_platform.engine.duckdb import has_parquet_nan_setting
 from local_data_platform.logger import get_logger
 
 from .discovery import ExposedTable
-from .errors import AccessDenied, QueryFailed, QueryTimeout
+from .errors import AccessDenied, QueryFailed, QueryTimeout, split_error
 from .guard import check_sql, import_duckdb
 
 logger = get_logger(__name__)
@@ -606,7 +606,8 @@ class DuckDBSandbox:
         except duckdb.PermissionException as error:
             raise AccessDenied(f"blocked by the sandbox: {_first_line(error)}") from None
         except duckdb.Error as error:
-            raise QueryFailed(_first_line(error)) from None
+            message, hint, context = split_error(error)
+            raise QueryFailed(message, hint=hint, context=context) from None
         finally:
             self._active = False
             timer.cancel()
