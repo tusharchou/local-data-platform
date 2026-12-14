@@ -212,7 +212,8 @@ class ToolOutcome:
 
     Attributes:
         ok: Whether the tool succeeded.
-        data: The tool's JSON-ready result, or ``{"error": {"type", "message"}}``.
+        data: The tool's JSON-ready result, or ``{"error": {"type", "message"}}``, which also has a ``hint`` and a
+            ``context`` when DuckDB gave one for a failed query.
         status: The audit status: ``ok``, ``rejected``, ``denied``, ``timeout`` or ``error``.
         error: The error message, when the tool failed.
     """
@@ -336,7 +337,10 @@ class LakeTools:
                      f"Run ONE read-only DuckDB SQL query that starts with SELECT or WITH. Reference tables by the "
                      f"sql_name from list_tables (e.g. demo.rides). Other statements, file functions outside the "
                      f"served tables, and multiple statements are refused. At most {self.max_rows} rows are returned "
-                     f"and the query is stopped after {self.timeout_s:g} seconds.",
+                     f"and the query is stopped after {self.timeout_s:g} seconds. A query that fails comes back with "
+                     f"DuckDB's own words after the message, a hint such as a name that it suggests or the "
+                     f"candidate columns, and the context, the line of your SQL with a caret under the place, so "
+                     f"read them, correct the SQL and call again.",
                      {"type": "object", "properties": {
                          "sql": {"type": "string", "description": "One SELECT or WITH query in DuckDB SQL."},
                          "max_rows": {"type": "integer", "minimum": 1, "maximum": self.max_rows,
@@ -417,7 +421,8 @@ class LakeTools:
                 f"time travel on a table whose access is 'native', query iceberg_scan('<metadata_location from "
                 f"describe_table>', snapshot_from_id => <snapshot_id from table_history>). For a business number such "
                 f"as revenue, call list_metrics and then query_metric, which compute it the way every report does, "
-                f"from the current release of the gold tables. query reads the tables as they are now. Every call is "
+                f"from the current release of the gold tables. query reads the tables as they are now. When a query "
+                f"fails, the hint and the context of the error say how DuckDB would correct it. Every call is "
                 f"audited.")
 
     # ------------------------------------------------------------------ dispatch
@@ -440,8 +445,7 @@ class LakeTools:
                 data = getattr(self, tool)(**kwargs)
             outcome = ToolOutcome(ok=True, data=data)
         except ToolError as error:
-            outcome = ToolOutcome(False, {"error": {"type": type(error).__name__, "message": str(error)}},
-                                  error.status, str(error))
+            outcome = ToolOutcome(False, {"error": error.payload()}, error.status, str(error))
         except LDPError as error:
             outcome = ToolOutcome(False, {"error": {"type": type(error).__name__, "message": str(error)}},
                                   "error", str(error))

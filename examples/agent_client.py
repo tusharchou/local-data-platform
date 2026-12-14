@@ -3,7 +3,8 @@
 It starts ``ldp mcp`` as a subprocess, talks to it over stdio with the ``mcp`` SDK's
 client, and calls every tool the way an agent would: ``list_tables``, ``describe_table``,
 ``sample_rows``, ``profile_table``, ``table_history``, ``query``, ``get_dataset``, ``list_metrics`` and
-``query_metric``. The metric tools compute a number that a metrics file defines, from the
+``query_metric``. A ``query`` with a typo in the table name shows the ``hint`` and the ``context`` that a failed query
+comes back with. The metric tools compute a number that a metrics file defines, from the
 current release of a gold table, and bind what the agent asks for as values. Then it tries
 what an agent must not be able to do (``COPY``, reading ``/etc/passwd``, several statements,
 ``SET``, ``ATTACH``, a metric that does not exist) and checks that each one is refused, and
@@ -252,6 +253,16 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
             print(f"  {row}")
         print(f"  ({answer.get('row_count')} rows, truncated={answer.get('truncated')}, "
               f"{answer.get('duration_ms')} ms)")
+        if sql_name.endswith('"') and len(sql_name) > 3:
+            typo = f'SELECT count(*) AS n FROM {sql_name[:-2]}"'  # the table name without its last letter
+            failed = await call("query", {"sql": typo}, expect_error=True)
+            error = failed.get("error", {})
+            print(f"  a typo in the table name, {typo}")
+            print(f"    {error.get('type')}: {error.get('message')}")
+            print(f"    hint: {error.get('hint')}")
+            print(f"    context: {str(error.get('context')).splitlines()[0]}")
+            if not error.get("hint") or not error.get("context"):
+                problems.append(f"a failed query came back with no hint or no context: {failed}")
 
         print("\n7. query with a row cap of 2")
         capped = await call("query", {"sql": f"SELECT * FROM {sql_name}", "max_rows": 2})

@@ -41,7 +41,8 @@ make demo-agent                           # runs ldp demo, then a scripted agent
 `make demo-agent` runs `examples/agent_client.py`. The script starts the server as a subprocess
 (`ldp mcp` when the installed `ldp` has it, else `python -m local_data_platform.mcp_server`) and
 connects to it with the SDK's stdio client. It calls every tool, including `list_metrics` and
-`query_metric`, then tries the things an agent must not be able to do. They are `COPY` to a file,
+`query_metric`. It sends a query with a typo in the table name and prints the `hint` and the `context`
+that come back. Then it tries the things an agent must not be able to do. They are `COPY` to a file,
 reading `/etc/passwd`, sending two statements, `SET`, `ATTACH`, opening an `_ldp` system table and
 asking for a metric that does not exist. It checks that each one is refused, that SQL in a filter is kept as
 a value, and prints the tail of the audit log. Run it on its own with
@@ -105,7 +106,8 @@ records. If there are no tables to serve at all, the command exits with an error
 
 Every tool is annotated `readOnlyHint: true`, `destructiveHint: false`. Results come back as
 `structuredContent`, with the same JSON repeated as a text block. A refused or failed call comes
-back with `isError: true` and `{"error": {"type", "message"}}`.
+back with `isError: true` and `{"error": {"type", "message"}}`. A query that DuckDB refuses also has a
+`hint` and a `context`, see [A failed query](#a-failed-query).
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -256,6 +258,32 @@ SELECT count(*) FROM iceberg_scan('<metadata_location from describe_table>', sna
 `get_dataset` returns this SQL ready-made for a pinned version, with the pinned columns and
 `row_filter` filled in. The filter is written in pyiceberg syntax, which is almost always valid
 DuckDB SQL.
+
+### A failed query
+
+When DuckDB refuses a query, the error carries DuckDB's own words about how to correct it, so that an agent can fix the
+SQL and call again instead of guessing. A misspelled table comes back like this.
+
+```json
+{"error": {"type": "QueryFailed",
+           "message": "Catalog Error: Table with name ridez does not exist!",
+           "hint": "Did you mean \"rides\"?",
+           "context": "LINE 1: SELECT * FROM demo.ridez\n                      ^"}}
+```
+
+- `message` is the first line of DuckDB's error, as it has always been.
+- `hint` is what DuckDB writes after that line to help. It is a name that it suggests, the candidate columns of a
+  misspelled column, the candidate functions with their signatures when the arguments do not fit, or a line of advice
+  such as how to group a column. It is cut at 1000 characters, at a whole line, and ends with `...` when lines are left
+  out.
+- `context` is the quote of the SQL that starts with `LINE n:`, with a caret under the place. DuckDB 2 draws a run
+  of carets under the whole word. It is cut at 500 characters.
+- A key is left out when DuckDB gave nothing for it. The other errors, such as an unknown table in `describe_table` or
+  a statement that is not a `SELECT`, have neither. A SQL that does not parse is a `QueryRejected` with a `context`.
+
+The words are DuckDB's and change a little from one version to the next, so match on them loosely. DuckDB suggests from
+the catalog of the sandbox, which holds the served tables and its own built-in tables, so a table that is not allowed is
+never named. The audit log keeps the `message` only.
 
 ## Guardrails
 

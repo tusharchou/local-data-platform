@@ -29,7 +29,7 @@ from typing import Any
 
 from local_data_platform.exceptions import EngineNotFound
 
-from .errors import QueryRejected
+from .errors import QueryRejected, split_error
 
 MAX_SQL_CHARS = 100_000
 """Longest SQL text the guard accepts."""
@@ -117,7 +117,8 @@ def check_sql(sql: Any, connection: Any = None) -> Any:
         try:
             statements = connection.extract_statements(sql)
         except duckdb.Error as error:
-            raise QueryRejected(f"sql does not parse: {_first_line(error)}") from None
+            message, hint, context = split_error(error)
+            raise QueryRejected(f"sql does not parse: {message}", hint=hint, context=context) from None
         if len(statements) != 1:
             raise QueryRejected(f"exactly one statement is allowed; found {len(statements)}")
         statement = statements[0]
@@ -168,11 +169,6 @@ def _reject_writes_inside(connection: Any, sql: str, duckdb: Any) -> None:
     if _holds_write(tree):
         raise QueryRejected("only read-only SELECT or WITH queries are allowed; a CTE or a subquery in this one "
                             "writes with INSERT, UPDATE, DELETE or COPY")
-
-
-def _first_line(error: BaseException) -> str:
-    text = str(error).strip()
-    return text.splitlines()[0] if text else type(error).__name__
 
 
 __all__ = ["ALLOWED_FIRST_KEYWORDS", "MAX_SQL_CHARS", "check_sql", "first_keyword", "import_duckdb"]
