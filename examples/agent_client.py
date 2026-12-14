@@ -1,10 +1,11 @@
 """A scripted AI-agent client for the read-only MCP server (``ldp mcp``).
 
 It starts ``ldp mcp`` as a subprocess, talks to it over stdio with the ``mcp`` SDK's
-client, and calls every tool the way an agent would: ``list_tables``, ``describe_table``,
+client, and calls every tool the way an agent would: ``list_tables``, ``search_catalog``, ``describe_table``,
 ``sample_rows``, ``profile_table``, ``table_history``, ``query``, ``get_dataset``, ``list_metrics`` and
-``query_metric``. A ``query`` with a typo in the table name shows the ``hint`` and the ``context`` that a failed query
-comes back with. The metric tools compute a number that a metrics file defines, from the
+``query_metric``. ``search_catalog`` finds the table by the words of its name. A ``query`` with a typo in the table
+name shows the ``hint`` and the ``context`` that a failed query comes back with. The metric tools compute a number
+that a metrics file defines, from the
 current release of a gold table, and bind what the agent asks for as values. Then it tries
 what an agent must not be able to do (``COPY``, reading ``/etc/passwd``, several statements,
 ``SET``, ``ATTACH``, a metric that does not exist) and checks that each one is refused, and
@@ -192,7 +193,7 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
         names = sorted(tool.name for tool in listed.tools)
         print(f"\nConnected to {client.server_info.name if client.server_info else 'server'}; tools: {names}")
         expected = sorted(["describe_table", "get_dataset", "list_metrics", "list_tables", "profile_table", "query",
-                           "query_metric", "sample_rows", "table_history"])
+                           "query_metric", "sample_rows", "search_catalog", "table_history"])
         if names != expected:
             problems.append(f"tools are {names}, expected {expected}")
 
@@ -207,7 +208,20 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
         table = tables["tables"][0]
         identifier, sql_name = table["table"], table["sql_name"]
 
-        print(f"\n2. describe_table {identifier}")
+        words = identifier.replace(".", " ")
+        print(f"\n2. search_catalog {words!r}")
+        found = await call("search_catalog", {"query": words, "limit": 5})
+        for hit in found.get("results", []):
+            matched = "; ".join(f"{name}: {', '.join(spoken)}" for name, spoken in hit["matched"].items())
+            print(f"  {hit['rank']}. {hit['table']:<28} score={hit['score']:<7} {matched}")
+        print(f"  ({found.get('matches')} of {found.get('searched')} tables match)")
+        ours = next((hit for hit in found.get("results", []) if hit["table"] == identifier), None)
+        if ours is None:
+            problems.append(f"search_catalog did not find {identifier} by the words of its own name: {found}")
+        elif ours["sql_name"] != sql_name:
+            problems.append(f"search_catalog named {identifier} as {ours['sql_name']}, and list_tables as {sql_name}")
+
+        print(f"\n3. describe_table {identifier}")
         described = await call("describe_table", {"table": identifier})
         fields = described.get("schema", {}).get("fields", [])
         print("  columns: " + ", ".join(f"{field['name']} {field['type']}" for field in fields))
@@ -217,13 +231,13 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
         quality = described.get("quality") or {}
         _show("quality", {key: quality.get(key) for key in ("source", "passed", "checks_run", "checks_failed")})
 
-        print(f"\n3. sample_rows {identifier} n=3")
+        print(f"\n4. sample_rows {identifier} n=3")
         sample = await call("sample_rows", {"table": identifier, "n": 3})
         print("  " + " | ".join(column["name"] for column in sample.get("columns", [])))
         for row in sample.get("rows", []):
             print("  " + " | ".join(str(value) for value in row))
 
-        print(f"\n4. profile_table {identifier}")
+        print(f"\n5. profile_table {identifier}")
         profile = await call("profile_table", {"table": identifier})
         print(f"  {profile.get('row_count')} rows at snapshot {profile.get('snapshot_id')}")
         for column in profile.get("columns", []):
@@ -233,7 +247,7 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
         if [column["column"] for column in profile.get("columns", [])] != [field["name"] for field in fields]:
             problems.append(f"profile_table did not return the columns of the schema: {profile.get('columns')}")
 
-        print(f"\n5. table_history {identifier}")
+        print(f"\n6. table_history {identifier}")
         history = await call("table_history", {"table": identifier, "limit": 5})
         for entry in history.get("history", []):
             print(f"  {entry['committed_at']}  {entry['operation']:<9} +{entry['added_records'] or 0} "
@@ -247,7 +261,7 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
                    f"GROUP BY 1 ORDER BY n DESC")
         else:
             sql = f"SELECT count(*) AS n FROM {sql_name}"
-        print(f"\n6. query: {sql}")
+        print(f"\n7. query: {sql}")
         answer = await call("query", {"sql": sql, "max_rows": 10})
         for row in answer.get("rows", []):
             print(f"  {row}")
@@ -264,13 +278,13 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
             if not error.get("hint") or not error.get("context"):
                 problems.append(f"a failed query came back with no hint or no context: {failed}")
 
-        print("\n7. query with a row cap of 2")
+        print("\n8. query with a row cap of 2")
         capped = await call("query", {"sql": f"SELECT * FROM {sql_name}", "max_rows": 2})
         print(f"  {capped.get('row_count')} rows, truncated={capped.get('truncated')}")
         if capped.get("row_count") != 2 or capped.get("truncated") is not True:
             problems.append(f"row cap not applied: {capped}")
 
-        print(f"\n8. get_dataset {dataset}")
+        print(f"\n9. get_dataset {dataset}")
         pinned = await client.call_tool("get_dataset", {"name": dataset})
         data = pinned.structured_content or {}
         if pinned.is_error:
@@ -286,7 +300,7 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
                 print(f"  re-read through the pinned snapshot: {rows.get('rows')}")
 
         metrics = await metric_steps(call)
-        print("\n11. things an agent must not be able to do")
+        print("\n12. things an agent must not be able to do")
         for label, bad_sql in REFUSED_SQL.items():
             refused = await call("query", {"sql": bad_sql}, expect_error=True)
             error = refused.get("error", {})
@@ -299,8 +313,8 @@ async def drive(command: list[str], configs: list[str], audit: Path, dataset: st
 
 
 async def metric_steps(call: Any) -> list[dict[str, Any]]:
-    """Steps 9 and 10: list the metrics, then compute the ones of the first table. Returns the metrics."""
-    print("\n9. list_metrics")
+    """Steps 10 and 11: list the metrics, then compute the ones of the first table. Returns the metrics."""
+    print("\n10. list_metrics")
     listed = await call("list_metrics", {})
     metrics = listed.get("metrics", [])
     for item in metrics:
@@ -308,7 +322,7 @@ async def metric_steps(call: Any) -> list[dict[str, Any]]:
               f"{', '.join(item['dimensions']) or 'nothing'}, grains {', '.join(item['grains']) or 'none'})")
     if not metrics:
         print(f"  none. {listed.get('note')}")
-        print("\n10. query_metric\n  skipped, because there is no metric to compute")
+        print("\n11. query_metric\n  skipped, because there is no metric to compute")
         return []
     first = metrics[0]
     asked = [item["name"] for item in metrics if item["table"] == first["table"]][:3]
@@ -317,7 +331,7 @@ async def metric_steps(call: Any) -> list[dict[str, Any]]:
         arguments["by"] = first["dimensions"][:1]
     if first["grains"]:
         arguments["grain"] = "month" if "month" in first["grains"] else first["grains"][0]
-    print(f"\n10. query_metric {arguments}")
+    print(f"\n11. query_metric {arguments}")
     answer = await call("query_metric", arguments)
     print("  " + " | ".join(column["name"] for column in answer.get("columns", [])))
     for row in answer.get("rows", []):
@@ -376,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Starting the server: {' '.join(command)} --config {' --config '.join(configs)}")
         problems = anyio.run(drive, command, configs, audit, args.dataset)
         records = [json.loads(line) for line in audit.read_text().splitlines()] if audit.is_file() else []
-        print(f"\n12. audit log {audit}: {len(records)} records")
+        print(f"\n13. audit log {audit}: {len(records)} records")
         for record in records[-3:]:
             print(f"  {record['ts']} {record['tool']:<14} {record['status']:<8} rows={record['rows']} "
                   f"sql={(record.get('sql') or '')[:50]!r}")

@@ -40,7 +40,7 @@ make demo-agent                           # runs ldp demo, then a scripted agent
 
 `make demo-agent` runs `examples/agent_client.py`. The script starts the server as a subprocess
 (`ldp mcp` when the installed `ldp` has it, else `python -m local_data_platform.mcp_server`) and
-connects to it with the SDK's stdio client. It calls every tool, including `list_metrics` and
+connects to it with the SDK's stdio client. It calls every tool, including `search_catalog`, `list_metrics` and
 `query_metric`. It sends a query with a typo in the table name and prints the `hint` and the `context`
 that come back. Then it tries the things an agent must not be able to do. They are `COPY` to a file,
 reading `/etc/passwd`, sending two statements, `SET`, `ATTACH`, opening an `_ldp` system table and
@@ -112,6 +112,7 @@ back with `isError: true` and `{"error": {"type", "message"}}`. A query that Duc
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_tables` | none | Each table's `table` identifier, `layer`, `description`, `owner` and `grain` (each `null` when the table does not say), `sql_name` (for example `"demo"."rides"`), `aliases` (its bare name when that is unique), `access` (`native` or `arrow`), `row_count`, `last_updated` and `source`. Also returns the `unavailable` tables and the `limits`. |
+| `search_catalog` | `query`, optional `limit` (default 5, at most 50) | The tables that match some words, best first. Each has its `rank`, `table`, `score`, `layer`, `owner`, `grain` and `description` (each `null` when the table does not say), `matched` (for each of `table`, `description`, `grain`, `owner` and `layer`, the words that matched), `columns` (the columns that matched, with their type and description) and `sql_name`. Also `terms` (the words that were looked for), `searched` and `matches` (how many tables were searched and how many matched) and the `unavailable` tables. See [Finding a table](#finding-a-table). |
 | `describe_table` | `table` | The `contract` of the table (see below), the schema, partition spec, sort order, `row_count` (from snapshot metadata), the 10 most recent snapshots, table properties (keys that look secret are redacted), `location` and `metadata_location`. Also `freshness` (the last commit time and its age in seconds, plus the last run's time and status), `sla` (the SLA verdict, see below), `latest_run` and `quality` from `_ldp`. |
 | `query` | `sql`, optional `max_rows` | `columns` (name and Arrow type), `rows` (lists in column order), `row_count`, `truncated`, `max_rows`, `duration_ms` and `stale_tables` (tables the refresh didn't reach in time or couldn't load). The default is 100 rows. |
 | `sample_rows` | `table`, optional `n` (default 10) | The first `n` rows in scan order, in the same shape as `query`. |
@@ -134,6 +135,107 @@ client. The design is in [the v0.1.4 contract](design/v0_1_4.md).
   `doc` of each column is also in the schema.
 - The `layer` is the one that the config of the table declares, else the table's own, else the namespace when that is
   called `bronze`, `silver` or `gold`.
+
+### Finding a table
+
+A lake can hold more tables than an agent should read one by one. `search_catalog` takes some words, or a whole
+question, and returns the tables that say the most about them, best first. It reads table metadata and no row. On the
+restaurant example, after `make demo-insights`, an agent that asks for `churn each month` gets this back, here with a
+`limit` of 1.
+
+```json
+{
+  "query": "churn each month",
+  "terms": [
+    "churn",
+    "month"
+  ],
+  "searched": 6,
+  "matches": 4,
+  "results": [
+    {
+      "rank": 1,
+      "table": "gold.churn_rate",
+      "score": 3.0459,
+      "layer": "gold",
+      "owner": "customer insights",
+      "grain": "one row for each month between the first and the latest month with an event, those two left out",
+      "description": "Churn for each month. An entity is active in a month when it has 1 or more events in it, and it churns in the first month in which it is not active after a month in which it was. The first month of the data has no row, because none comes before it, and neither has the latest, which later events can still change. A month in which nothing happened has a row.",
+      "matched": {
+        "table": [
+          "churn"
+        ],
+        "description": [
+          "churn",
+          "churns",
+          "month"
+        ],
+        "grain": [
+          "month"
+        ]
+      },
+      "columns": [
+        {
+          "name": "period",
+          "type": "date",
+          "description": "The first day of the month."
+        },
+        {
+          "name": "entities_at_start",
+          "type": "long",
+          "description": "How many entities were active in the month before this one."
+        },
+        {
+          "name": "churned",
+          "type": "long",
+          "description": "How many of those entities were not active in this month."
+        },
+        {
+          "name": "churn_rate",
+          "type": "double",
+          "description": "churned divided by entities_at_start, and empty when no entity was active in the month before."
+        },
+        {
+          "name": "active_entities",
+          "type": "long",
+          "description": "How many entities had 1 or more events in this month."
+        }
+      ],
+      "sql_name": "\"gold\".\"churn_rate\""
+    }
+  ],
+  "unavailable": []
+}
+```
+
+- A table is read by what it says about itself. That is its identifier, which holds the namespace and the name, its
+  `description`, `owner`, `layer` and `grain`, and the name and the description of each column. They are read from the
+  Iceberg table at every call, so a contract that `ldp gold sync` wrote a minute ago is found. A table that says nothing
+  about itself is still found by its name and its columns. The tags of a config are not in the Iceberg table, so they are
+  not searched.
+- The words are ranked with BM25, which is in the standard library, so the search needs no model, no network and no extra,
+  and the same tables and the same words always give the same order. A word counts as many times as the weight of its
+  field. The weight is 4 for the table, 2 for the description and for the column names, and 1 for the grain, the owner, the
+  layer and the column descriptions. The weights are a choice and not a measurement. A rare word counts for more than a
+  common one, and a long text does not win for being long.
+- A text is cut at every character that is not a letter or a digit and at the humps of camelCase, and case and accents
+  are ignored. The words that say nothing, such as `the`, `for` and `each`, are dropped, and each word loses its ending,
+  so `customers`, `monthly` and `ordering` meet `customer`, `month` and `order`. `terms` shows the words of the query that
+  were looked for, and `matched` shows the words as the table wrote them.
+- `matched` says why a table came up, and `columns` lists the columns that held one of the words, in the order of the
+  table and at most 10 of them. A table that could not be read has an `error`, and it is found by its name only.
+- A search that matches nothing is an answer and not an error. `results` is empty and `matches` is 0. A query that has
+  no word that is not a stop word is refused as `InvalidArguments`, with a message that says what to give.
+- Only the tables that the server serves are searched, so a table that `--allow` or `--layer` leaves out is never searched
+  and never named. A `limit` above 50 is cut to 50.
+
+It matches words and not meanings. On the same example `customers who stopped ordering` puts `gold.app_funnel` first
+with a score of 2.78, only because its description has the word order, in `in that order`, which is what `ordering`
+is cut to. `gold.churn_rate`, the table that the question is about, is second with 0.09, because the only word of the
+question that it has is `customer`, in its owner, and its description says churn and entity and never says stopped or
+ordering. The description of the tool tells an agent to search again with other words when nothing fits, and the remedy
+for a person is to write a contract in the words that people ask in. `ldp search` prints the same result on the command
+line, see the [README](https://github.com/tusharchou/local-data-platform#find-a-table).
 
 ### What each column holds
 
