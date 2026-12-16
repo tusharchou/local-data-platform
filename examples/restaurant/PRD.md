@@ -60,8 +60,8 @@ tables above become the six that a restaurant system would export. The sales tab
 
 | Table | Key | Columns |
 |---|---|---|
-| `restaurants` | `restaurant_id` | `name`, `location`, `cuisine`, `created_at` |
-| `menu_items` | `menu_item_id` | `restaurant_id`, `name`, `category`, `price` |
+| `restaurants` | `restaurant_id` | `name`, `location`, `cuisine`, `created_at`, `description` |
+| `menu_items` | `menu_item_id` | `restaurant_id`, `name`, `category`, `price`, `description` |
 | `customers` | `customer_id` | `name`, `city`, `signed_up_at` |
 | `orders` | `order_id` | `restaurant_id`, `customer_id`, `order_ts`, `channel` (`dine_in`, `takeaway` or `delivery`), `total_amount`, `updated_at` |
 | `order_lines` | `order_id`, `line_no` | `menu_item_id`, `quantity`, `unit_price` |

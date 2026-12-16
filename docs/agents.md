@@ -455,6 +455,10 @@ What the tests check (`tests/test_mcp_server.py`):
 
 ### Known limits
 
+- `search_catalog` finds tables and not rows. `ldp search --table` and `search()` rank the rows of a table for some words,
+  see [Search the rows of a table](https://github.com/tusharchou/local-data-platform#search-the-rows-of-a-table), and
+  no tool of `ldp mcp` offers that. An agent that needs rows finds the table with `search_catalog`, reads its columns
+  with `describe_table` and asks for the rows with `query`.
 - `allowed_directories` grants write access as well as read access: once external access is off,
   `COPY ... TO '<table folder>/x.csv'` succeeds in raw DuckDB. The statement guard is what keeps
   writes out, and the tests check both layers.

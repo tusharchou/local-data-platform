@@ -30,7 +30,7 @@
         {"check": "unique", "columns": ["restaurant_id"]},
         {"check": "schema", "columns": {
           "restaurant_id": "string", "name": "string", "location": "string", "cuisine": "string",
-          "created_at": "timestamp[us]"}}
+          "created_at": "timestamp[us]", "description": "string"}}
       ]
     },
     "observability": {"sinks": ["jsonl"]}

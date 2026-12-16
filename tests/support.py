@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,33 @@ def _iceberg_extension_loads() -> bool:
 requires_iceberg_extension = pytest.mark.skipif(
     not _iceberg_extension_loads(),
     reason="DuckDB's iceberg extension is not installed; run duckdb.connect().execute('INSTALL iceberg') once",
+)
+
+
+# --------------------------------------------------------------------------- DuckDB's fts extension
+
+
+def fts_extension_loads() -> bool:
+    """Whether DuckDB's fts extension loads here, asked as the record search asks it, so that nothing is downloaded."""
+    from local_data_platform.search.fts import SETTINGS
+
+    connection = duckdb.connect(":memory:", config=SETTINGS)
+    try:
+        connection.execute("LOAD fts")
+        return True
+    except duckdb.Error:
+        return False
+    finally:
+        connection.close()
+
+
+FTS_REQUIRED = os.environ.get("LDP_REQUIRE_FTS") == "1"
+"""CI sets ``LDP_REQUIRE_FTS=1`` after it installs the extension, so that a test that needs it fails there if it is
+missing, where on a laptop it skips."""
+
+requires_fts_extension = pytest.mark.skipif(
+    not FTS_REQUIRED and not fts_extension_loads(),
+    reason="DuckDB's fts extension is not installed; run python -c \"import duckdb; duckdb.sql('INSTALL fts')\" once",
 )
 
 
@@ -288,6 +316,22 @@ def without_log_warnings(err: str) -> str:
     and an exact comparison of what ``ldp`` printed must not depend on whether the extension is installed.
     """
     return "".join(line for line in err.splitlines(keepends=True) if not line.startswith("WARNING "))
+
+
+RESTAURANT_RUN = Path(__file__).resolve().parents[1] / "examples" / "restaurant" / "run.py"
+
+
+def restaurant_raw_tables(folder: Path) -> Path:
+    """Load the four small raw tables of the restaurant example into ``folder`` and return its folder of configs.
+
+    They are ``raw.restaurants``, ``raw.customers``, ``raw.menu_items`` and ``raw.reviews``, loaded by
+    ``load_dimensions`` of the walkthrough from the CSV files of the generator and with their checks, so this needs
+    neither dbt nor an Excel reader. The warehouse layer loads the same four tables, the restaurants from the workbook.
+    """
+    run = load_example_module("example_restaurant_run_listings", RESTAURANT_RUN)
+    work = run.prepare_workdir(folder / "work")
+    run.load_dimensions(work, run.generate.generate())
+    return work / "config"
 
 
 FIXTURE_PROJECT = Path(__file__).parent / "fixtures" / "dbt_project"

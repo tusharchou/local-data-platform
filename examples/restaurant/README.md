@@ -435,9 +435,9 @@ layer](#the-insights-layer) runs all six in one command.
 
 | Table | Made by | What it holds |
 |---|---|---|
-| `raw.restaurants` | `config/restaurants.json`, overwrite | The 6 restaurants, from the Excel export |
+| `raw.restaurants` | `config/restaurants.json`, overwrite | The 6 restaurants, from the Excel export, each with a `description` |
 | `raw.customers` | `config/customers.json`, overwrite | The 150 customers |
-| `raw.menu_items` | `config/menu_items.json`, overwrite | The 36 menu items |
+| `raw.menu_items` | `config/menu_items.json`, overwrite | The 36 menu items, each with a `description` |
 | `raw.reviews` | `config/reviews.json`, overwrite | The 94 reviews |
 | `raw.orders` | `config/orders.json`, append | Every order of every batch loaded, and nothing is removed |
 | `raw.order_lines` | `config/order_lines.json`, append | The lines of every order of every batch loaded |
@@ -495,6 +495,11 @@ checked.
 | `orders_2026-08-01.csv` to `orders_2026-08-07.csv` | 30 in all | One drop file a day, for the milestones that schedule a load for each day |
 | `order_lines_<batch>.csv` | 2195 in all | The lines of each order. In a daily drop a line also has the `order_ts` of its order, so that a window can pick the lines of a day |
 | `menu_items.csv`, `reviews.csv` | 36 and 94 | The menu, and the reviews of some orders |
+
+Each restaurant and each menu item has a `description` of a sentence or two, such as "A quiet cafe for coffee, buns and
+cakes, with a few tables in the garden". Nothing in the walkthrough reads it. It is the text that `ldp search --table`
+finds a row by, as [the README](../../README.md#search-the-rows-of-a-table) shows, for example
+`ldp search --table menu_items --config ldp_demo/restaurant/config "spicy mutton dish"` after `make demo-warehouse`.
 
 `python examples/restaurant/generate.py --out DIR` writes all of them. With `--events` it writes the app events of
 [The app events](#the-app-events) and nothing else, an `events_<day>.jsonl` for each day from 1 to 7 August. The

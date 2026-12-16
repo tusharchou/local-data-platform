@@ -29,7 +29,7 @@
         {"check": "range", "column": "price", "min": 0},
         {"check": "schema", "columns": {
           "menu_item_id": "string", "restaurant_id": "string", "name": "string", "category": "string",
-          "price": "double"}}
+          "price": "double", "description": "string"}}
       ]
     },
     "observability": {"sinks": ["jsonl"]}

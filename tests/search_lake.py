@@ -50,6 +50,15 @@ COLUMNS = {
 TABLES = sorted(COLUMNS)
 
 
+def _write_config(configs: Path, namespace: str, name: str) -> None:
+    """The config of a table of the lake, whose warehouse is ``../warehouse`` of the folder of configs."""
+    config = {"identifier": f"{namespace}_{name}", "metadata": {
+        "source": {"name": name, "format": "CSV", "path": f"data/{name}.csv"},
+        "target": {"name": name, "format": "ICEBERG",
+                   "catalog": {"identifier": namespace, "warehouse_path": "../warehouse"}}}}
+    (configs / f"{namespace}_{name}.json").write_text(json.dumps(config))
+
+
 def build_lake(root: Path) -> Path:
     """Write the lake and a folder of configs under ``root``, and return the folder of configs."""
     warehouse = root / "warehouse"
@@ -61,12 +70,41 @@ def build_lake(root: Path) -> Path:
         target.put(pa.table(columns))
         if identifier in DOCS:
             contracts.apply_contract(target.table(), contracts.parse_docs(DOCS[identifier]))
-        config = {"identifier": f"{namespace}_{name}", "metadata": {
-            "source": {"name": name, "format": "CSV", "path": f"data/{name}.csv"},
-            "target": {"name": name, "format": "ICEBERG",
-                       "catalog": {"identifier": namespace, "warehouse_path": "../warehouse"}}}}
-        (configs / f"{namespace}_{name}.json").write_text(json.dumps(config))
+        _write_config(configs, namespace, name)
     return configs
+
+
+def add_listings(root: Path, identifier: str, columns: dict, *, docs: dict | None = None) -> Iceberg:
+    """Write the table ``namespace.name`` of ``identifier`` to the lake under ``root``, with a config for it.
+
+    The folder of configs is ``root/configs``, as :func:`build_lake` has it, and it may hold other tables. ``docs`` is
+    written as the contract of the table when it is given. The returned table takes more rows with
+    ``put(rows, "append")``.
+    """
+    namespace, name = identifier.split(".")
+    target = Iceberg(name, {"identifier": namespace, "warehouse_path": str(root / "warehouse")})
+    target.put(pa.table(columns))
+    if docs is not None:
+        contracts.apply_contract(target.table(), contracts.parse_docs(docs))
+    configs = root / "configs"
+    configs.mkdir(parents=True, exist_ok=True)
+    _write_config(configs, namespace, name)
+    return target
+
+
+def add_table_with_no_snapshot(root: Path, identifier: str, schema: pa.Schema) -> Iceberg:
+    """Create the table ``namespace.name`` of ``identifier`` with ``schema`` and no row, and write a config for it.
+
+    No row was ever written, so the table has no snapshot yet. The returned table takes rows with
+    ``put(rows, "append")``.
+    """
+    namespace, name = identifier.split(".")
+    target = Iceberg(name, {"identifier": namespace, "warehouse_path": str(root / "warehouse")})
+    target.catalog.create_table(target.identifier, schema=schema)
+    configs = root / "configs"
+    configs.mkdir(parents=True, exist_ok=True)
+    _write_config(configs, namespace, name)
+    return target
 
 
 def add_system_table(configs: Path) -> None:

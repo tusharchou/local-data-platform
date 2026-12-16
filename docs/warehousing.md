@@ -120,7 +120,7 @@ The same config holds the checks. They run before anything is written, and `on_f
         {"check": "unique", "columns": ["restaurant_id"]},
         {"check": "schema", "columns": {
           "restaurant_id": "string", "name": "string", "location": "string", "cuisine": "string",
-          "created_at": "timestamp[us]"}}
+          "created_at": "timestamp[us]", "description": "string"}}
       ]
     },
 ```

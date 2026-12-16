@@ -362,14 +362,14 @@ def small_workdir(path: Path) -> Path:
     landing.mkdir(exist_ok=True)
     generate.write_restaurants_xlsx(landing / "restaurants.xlsx", SimpleNamespace(restaurants=[
         {"restaurant_id": "R01", "name": "Dosa Corner", "location": "Bengaluru", "cuisine": "South Indian",
-         "created_at": dt.datetime(2022, 1, 1, 9, 0)}]))
+         "created_at": dt.datetime(2022, 1, 1, 9, 0), "description": "A breakfast room."}]))
     signed_up = dt.datetime(2022, 12, 1, 9, 0)
     generate._write_csv(landing / "customers.csv", ("customer_id", "name", "city", "signed_up_at"),
                         [{"customer_id": f"C{n}", "name": f"Customer {n}", "city": "Bengaluru",
                           "signed_up_at": signed_up} for n in range(1, 5)], {"signed_up_at": generate._stamp})
-    generate._write_csv(landing / "menu_items.csv", ("menu_item_id", "restaurant_id", "name", "category", "price"),
+    generate._write_csv(landing / "menu_items.csv", generate.MENU_ITEM_COLUMNS,
                         [{"menu_item_id": "M001", "restaurant_id": "R01", "name": "Thali", "category": "main",
-                          "price": 100}], {"price": generate._money})
+                          "price": 100, "description": "A plate of rice and curries."}], {"price": generate._money})
     generate._write_csv(landing / "reviews.csv",
                         ("review_id", "order_id", "customer_id", "restaurant_id", "rating", "comment", "reviewed_at"),
                         [{"review_id": "V1", "order_id": "O1", "customer_id": "C1", "restaurant_id": "R01",
@@ -471,16 +471,19 @@ def test_the_gold_tables_rank_a_tie_alike_count_a_quiet_restaurant_as_zero_and_a
     landing.mkdir(exist_ok=True)
     opened = dt.datetime(2022, 1, 1, 9, 0)
     generate.write_restaurants_xlsx(landing / "restaurants.xlsx", SimpleNamespace(restaurants=[
-        {"restaurant_id": "R01", "name": "North Cafe", "location": "Pune", "cuisine": "Cafe", "created_at": opened},
-        {"restaurant_id": "R02", "name": "South Cafe", "location": "Pune", "cuisine": "Cafe", "created_at": opened},
+        {"restaurant_id": "R01", "name": "North Cafe", "location": "Pune", "cuisine": "Cafe", "created_at": opened,
+         "description": "A cafe."},
+        {"restaurant_id": "R02", "name": "South Cafe", "location": "Pune", "cuisine": "Cafe", "created_at": opened,
+         "description": "Another cafe."},
         {"restaurant_id": "R03", "name": "Quiet Kitchen", "location": "Delhi", "cuisine": "Thali",
-         "created_at": opened}]))
+         "created_at": opened, "description": "A kitchen with no orders."}]))
     generate._write_csv(landing / "customers.csv", ("customer_id", "name", "city", "signed_up_at"),
                         [{"customer_id": f"C{n}", "name": f"Customer {n}", "city": "Pune", "signed_up_at": opened}
                          for n in range(1, 4)], {"signed_up_at": generate._stamp})
-    generate._write_csv(landing / "menu_items.csv", ("menu_item_id", "restaurant_id", "name", "category", "price"),
+    generate._write_csv(landing / "menu_items.csv", generate.MENU_ITEM_COLUMNS,
                         [{"menu_item_id": f"M00{n}", "restaurant_id": f"R0{n}", "name": "Thali", "category": "main",
-                          "price": 100} for n in range(1, 4)], {"price": generate._money})
+                          "price": 100, "description": "A plate of rice and curries."} for n in range(1, 4)],
+                        {"price": generate._money})
     generate._write_csv(landing / "reviews.csv",
                         ("review_id", "order_id", "customer_id", "restaurant_id", "rating", "comment", "reviewed_at"),
                         [{"review_id": "V1", "order_id": "O1", "customer_id": "C1", "restaurant_id": "R01",
