@@ -112,3 +112,28 @@ the code.
         - Profile
         - profile_relation
         - profile_text
+
+## Search
+
+`ldp search` and the `search_catalog` tool of `ldp mcp` rank tables by what they say about themselves, with BM25 from the
+standard library and no model. `search_tables` reads the tables that discovery found and ranks them for some words, and
+`search_documents` ranks what `document_of` read, so a test or a notebook can search with no catalog at all. An `Index`
+is BM25 over any documents that have weighted fields. [Finding a table](agents.md#finding-a-table) shows what an agent
+gets back.
+
+::: local_data_platform.search
+    options:
+      heading_level: 3
+      show_source: false
+      members:
+        - search_tables
+        - search_documents
+        - document_of
+        - CatalogSearch
+        - TableHit
+        - TableDocument
+        - Column
+        - Index
+        - Hit
+        - query_terms
+        - stem

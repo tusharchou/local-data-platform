@@ -1,4 +1,4 @@
-"""The nine read-only tools the MCP server exposes, as plain Python.
+"""The ten read-only tools the MCP server exposes, as plain Python.
 
 :class:`LakeTools` holds the discovered tables, the DuckDB sandbox and the audit log.
 Each tool is a method returning a JSON-ready dict; :meth:`LakeTools.call` validates the
@@ -7,6 +7,8 @@ The MCP layer (:mod:`local_data_platform.mcp_server.server`) only translates out
 MCP results, so everything here can be used and tested without the ``mcp`` SDK.
 
 * ``list_tables()``: every allowlisted table, how to name it in SQL, its row count and last commit.
+* ``search_catalog(query, limit)``: the tables that match some words, best first, ranked by BM25 over what each
+  table says about itself, with the words and the columns that matched. It reads table metadata and no row.
 * ``describe_table(table)``: schema, partition spec, row count, snapshots, freshness, the SLA verdict, and the
   latest ``_ldp`` run and quality status.
 * ``query(sql, max_rows)``: rows of one read-only ``SELECT``/``WITH`` query, capped and timed out.
@@ -50,6 +52,9 @@ from local_data_platform.gold.status import ldp_status
 from local_data_platform.gold.status import snapshot_operation as _operation
 from local_data_platform.gold.status import snapshot_summary as _summary
 from local_data_platform.logger import get_logger
+from local_data_platform.search.catalog import DEFAULT_LIMIT as DEFAULT_SEARCH_LIMIT
+from local_data_platform.search.catalog import MAX_LIMIT as MAX_SEARCH_LIMIT
+from local_data_platform.search.catalog import search_tables
 
 from .audit import AuditLog, AuditRecord, iceberg_audit_sink
 from .discovery import Discovery, ExposedTable, discover_tables, redact
@@ -73,8 +78,8 @@ MAX_CELL_CHARS = 4096
 """Longer strings (and base64 of longer binaries) in results are cut to this many characters."""
 RECENT_SNAPSHOTS = 10
 _DATASET_DIR_PARAMS = ("warehouse", "warehouse_path", "root", "base_dir", "path")
-_TOOL_NAMES = ("list_tables", "describe_table", "query", "sample_rows", "profile_table", "table_history",
-               "get_dataset", "list_metrics", "query_metric")
+_TOOL_NAMES = ("list_tables", "search_catalog", "describe_table", "query", "sample_rows", "profile_table",
+               "table_history", "get_dataset", "list_metrics", "query_metric")
 
 
 # ---------------------------------------------------------------------- JSON
@@ -316,7 +321,7 @@ class LakeTools:
     # ------------------------------------------------------------------ specs
 
     def tool_specs(self) -> list[ToolSpec]:
-        """The nine tools with argument schemas that reflect this server's limits."""
+        """The ten tools with argument schemas that reflect this server's limits."""
         names_arg = {"type": "array", "items": {"type": "string"}}
         table_arg = {"type": "string", "description": "A table identifier from list_tables, e.g. 'demo.rides'."}
         return [
@@ -325,6 +330,21 @@ class LakeTools:
                      "layer and its grain (what one row is), the name to use in SQL, its row count and when it last "
                      "changed. A table that says nothing about itself has null for those. Call this first.",
                      {"type": "object", "properties": {}, "additionalProperties": False}),
+            ToolSpec("search_catalog", "Search the catalog",
+                     f"Find the tables that match some words, best first, when you do not know which table holds "
+                     f"something. Give a few words such as 'monthly customer churn', or a whole question. A table is "
+                     f"read by its name, description, owner, layer and grain and by the name and description of each "
+                     f"column, ranked with BM25, and each result says which of them matched (matched) and lists the "
+                     f"columns that matched (columns), so you can tell why it came up. It matches words and not "
+                     f"meanings, so when nothing fits, search again with other words. It reads table metadata and no "
+                     f"row, and gives at most {MAX_SEARCH_LIMIT} tables. Then call describe_table on the table you "
+                     f"choose.",
+                     {"type": "object", "properties": {
+                         "query": {"type": "string", "description": "A few words about what the table holds."},
+                         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH_LIMIT,
+                                   "description": f"Tables to return (default {DEFAULT_SEARCH_LIMIT}, at most "
+                                                  f"{MAX_SEARCH_LIMIT}). matches says how many matched in all."}},
+                      "required": ["query"], "additionalProperties": False}),
             ToolSpec("describe_table", "Describe a table",
                      "Show a table's contract (what it means, who owns it, its grain and key, and what each column "
                      "holds), its schema, partition spec, row count, recent snapshots, freshness (time since the last "
@@ -415,8 +435,9 @@ class LakeTools:
         """Server instructions shown to the agent at connect time."""
         scope = f" of the {self.discovery.layer} layer" if self.discovery.layer else ""
         return (f"Read-only access to {len(self._tables)} Apache Iceberg tables{scope} through DuckDB. Start with "
-                f"list_tables, which says what each table means and who owns it, then describe_table, sample_rows or "
-                f"profile_table, which shows what each column holds. query runs one SELECT or WITH statement (DuckDB "
+                f"list_tables, which says what each table means and who owns it, or search_catalog when you do not "
+                f"know which table holds what you want, then describe_table, sample_rows or profile_table, which shows "
+                f"what each column holds. query runs one SELECT or WITH statement (DuckDB "
                 f"dialect), returns at most {self.max_rows} rows and stops after {self.timeout_s:g} seconds. For "
                 f"time travel on a table whose access is 'native', query iceberg_scan('<metadata_location from "
                 f"describe_table>', snapshot_from_id => <snapshot_id from table_history>). For a business number such "
@@ -571,6 +592,17 @@ class LakeTools:
             tables.append(info)
         return {"tables": tables, "unavailable": jsonable(self.unavailable), "sql_dialect": "duckdb",
                 "limits": {"max_rows": self.max_rows, "timeout_s": self.timeout_s}}
+
+    def search_catalog(self, query: str, limit: int | None = None) -> dict[str, Any]:
+        """The served tables that match some words, best first. It reads table metadata, and no row."""
+        try:
+            found = search_tables(self._tables.values(), query,
+                                  min(limit if limit is not None else DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT))
+        except ConfigError as error:
+            raise InvalidArguments(str(error)) from None
+        data = found.as_dict()
+        data["results"] = [{**entry, "sql_name": self.sandbox.sql_name(entry["table"])} for entry in data["results"]]
+        return {**data, "unavailable": jsonable(self.unavailable)}
 
     def describe_table(self, table: str) -> dict[str, Any]:
         """Schema, partitioning, counts, snapshots, freshness, SLA verdict and ``_ldp`` status of one table."""

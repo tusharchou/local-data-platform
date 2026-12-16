@@ -1,7 +1,7 @@
 """The read-only MCP server (``local_data_platform.mcp_server``, contract C6).
 
 Covers the statement guard, the locked-down DuckDB sandbox (every setting checked for its
-effect, not just its value), table discovery and the allowlist, the nine tools, the audit
+effect, not just its value), table discovery and the allowlist, the ten tools, the audit
 log, the MCP protocol through the SDK's in-process client, the ``ldp mcp`` CLI hook, and
 the scripted stdio client in ``examples/agent_client.py``.
 
@@ -58,7 +58,7 @@ from tests.support import add_nan_table, near  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TOOL_NAMES = ["describe_table", "get_dataset", "list_metrics", "list_tables", "profile_table", "query", "query_metric",
-              "sample_rows", "table_history"]
+              "sample_rows", "search_catalog", "table_history"]
 SECRET_VALUE = "hunter2-do-not-leak"
 
 
@@ -1656,7 +1656,7 @@ def _mcp():
 
 
 @pytest.mark.parametrize("mode", ["legacy", "auto"])
-def test_mcp_lists_the_nine_read_only_tools(tools, mode):
+def test_mcp_lists_the_ten_read_only_tools(tools, mode):
     mcp, build_server = _mcp()
     import anyio
 
@@ -1860,17 +1860,18 @@ def test_example_agent_client_over_stdio(tmp_path):
     assert completed.returncode == 0, completed.stdout[-3000:] + completed.stderr[-3000:]
     out = completed.stdout
     assert "Every tool answered, and every forbidden request was refused." in out
-    for step in ("1. list_tables", "2. describe_table", "3. sample_rows", "4. profile_table", "5. table_history",
-                 "6. query", "8. get_dataset", "9. list_metrics", "10. query_metric",
-                 "11. things an agent must not be able to do"):
+    for step in ("1. list_tables", "2. search_catalog", "3. describe_table", "4. sample_rows", "5. profile_table",
+                 "6. table_history", "7. query", "9. get_dataset", "10. list_metrics", "11. query_metric",
+                 "12. things an agent must not be able to do"):
         assert step in out
     assert "hint: " in out and "context: LINE 1: " in out
     assert "read release r1" in out and "a filter was not kept" not in out
     records = (tmp_path / "lake" / "mcp_audit.jsonl").read_text().splitlines()
-    # Steps 1-11 make 19 calls: 15 of the tables, which include a query with a typo in the table name, list_metrics,
-    # query_metric, and a metric that does not exist and a filter that is SQL. When DuckDB's iceberg extension is
-    # installed the tables are served natively, get_dataset returns SQL, and the client re-reads the pinned snapshot
-    # with one more query.
+    # Steps 1-12 make 20 calls: 16 of the tables, which include the search for the table, a query with a typo in the
+    # table name, list_metrics, query_metric, and a metric that does not exist and a filter that is SQL. When DuckDB's
+    # iceberg extension is installed the tables are served natively, get_dataset returns SQL, and the client re-reads
+    # the pinned snapshot with one more query.
     native = "access=native" in out
     assert native == ("re-read through the pinned snapshot" in out)
-    assert len(records) == (20 if native else 19)
+    assert len(records) == (21 if native else 20)
+    assert [json.loads(line)["tool"] for line in records[:2]] == ["list_tables", "search_catalog"]

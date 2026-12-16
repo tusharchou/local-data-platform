@@ -293,6 +293,7 @@ call:
 | `ldp metrics validate DIR [--json]` | Check every name and expression of the metrics against the schema of the gold tables, list every problem, and exit with 1 if there is one. No row is read, and `ldp gold build` runs the same check | `metrics.validate_folder(folder)` |
 | `ldp metrics query DIR METRICS [--by DIMS] [--grain GRAIN] [--filter DIM=VALUE] [--from DAY] [--to DAY] [--release RN\|--live] [--sql] [--out FILE] [--raw] [--json]` | Compute metrics from the current release of the gold tables, grouped and filtered, and print them in their format. `--sql` prints the SQL and runs nothing, and `--out` writes CSV, Parquet or JSONL | `metrics.query(folder, metrics, by=..., grain=..., filters=[...])` returns a `pyarrow.Table` |
 | `ldp insights list\|show\|render` | List the insight templates with the question that each answers, show what one template reads, takes and returns, or print the SQL that `ldp run` gives to DuckDB for an insight config. No table is read. See [Insights from a template](#insights-from-a-template) | `insights.templates()`, `insights.get_template(name)`, `Config.from_json(path).source["sql"]` |
+| `ldp search WORDS --config PATH [--catalog SPEC] [--allow TABLES] [--layer LAYER] [--limit N] [--json]` | Rank the tables of some configs or catalogs for some words, or a whole question, and print the best ones with the columns that match. A table is read by its name, description, owner, layer and grain and by the name and description of each column, and no row is read. See [Find a table](#find-a-table) | `search.search_tables(tables, query, limit)` |
 | `ldp report check REPORT [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--json]` | Check a report file, or every report file of a folder, and run each of its queries and metric blocks once in a locked-down DuckDB on the gold tables of the current release. It lists the rows, the columns and the time of each, the version of each table that was read, and every problem by its JSON path, and exits with 1 if there is one. See [Define a report](#define-a-report) | `report.check_report(path, window)`, `report.run_queries(report, window)` |
 | `ldp report build REPORT_OR_FOLDER --out PATH [--format html\|md\|json] [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S]` | Run a report as `ldp report check` does and write it as one self-contained HTML page, as Markdown, or as JSON. The page has the key figures, charts drawn inline as SVG, tables and texts, and a footer that names each table that was read with its release and snapshot, the window, the time zone and the time of the build. `--out` is a path, a `file://`, `s3://` or `gs://` address, or `-` for standard output. A report with a problem is not written, and the file that was there stays. Every report shows a data health panel, one row for each table that it read, from the rows of `ldp status`. With `metadata.freshness`, a stale table puts a banner on the report, or with `on_stale` `block` holds it back, writes nothing and exits with 3. A build is recorded as run events in the sinks of `metadata.observability`, and `ldp runs REPORT` lists the builds. Given a folder, it builds every report file of it as a site, a page for each report and an `index.html` with a card for each, and exits with 1 when any report failed. See [Define a report](#define-a-report) | `report.build.build_report(report, window, out=path)`, `report.health.collect(report, reads, now)`, `report.site.build_site(folder, out, window)` |
 | `ldp report send REPORT --window W [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--dry-run] [--force]` | Run a report for a window and send it to each destination of `metadata.delivery`, which is a `slack` channel, a `webhook` or a `file`. Slack gets a message with Block Kit blocks that has the title, the window, each key figure with its change, the first table, the data health and a link to the page. A webhook gets the JSON of `ldp report build --format json`, and a file gets the page. The address of a destination is in the environment variable that the report names and is never printed or recorded. A delivery has an idempotency key made from the report, the window and the destination, and a destination that got the report for the window is skipped, unless `--force` sends it again. HTTP 429 and 5xx answers are sent again with backoff. `--dry-run` prints each payload and sends nothing. `W` is `START/END`, or `yesterday`, `last-week` or `last-month`, counted in the time zone of the report. A report that `metadata.freshness` holds back, or that waits for a pipeline of `metadata.after` that has no published run for the window, is not sent and the exit status is 3, and the exit status is 1 when a destination did not get the report. See [Define a report](#define-a-report) and [Send a report on a schedule](#send-a-report-on-a-schedule) | `report.deliver.send_report(report, window)`, `report.deliver.slack_payload(run)` |
@@ -904,6 +905,48 @@ wrote docs/catalog.md, 2 tables, 7.4 KB. Open it as a Markdown file.
 `ldp mcp` says the same things to an agent. `list_tables` returns the layer, description, owner and grain of each table, and
 `describe_table` returns the contract. `ldp mcp --config DIR --layer gold` serves only the gold tables, so no tool and no
 SQL can reach the tables upstream of them.
+
+### Find a table
+
+`ldp gold list` shows every gold table of a folder, which is short to read for ten tables and long to read for a
+hundred. `ldp search` takes some words, or a whole question, and prints the tables that say the most about them. It
+reads what `ldp gold show` reads, which is the description, the owner, the layer and the grain of a table and the name
+and the description of each column, so a table that describes itself well is found well, and a table that says nothing
+is still found by its name and its columns. On the restaurant example, after `make demo-insights`, it looks like this.
+
+```bash
+ldp search --config ldp_demo/restaurant/insights churn each month
+```
+
+```text
+4 of 6 tables match "churn each month"
+rank  table                  score  layer  columns that match                        description
+----  ---------------------  -----  -----  ----------------------------------------  --------------------------------------------------
+   1  gold.churn_rate         3.05  gold   period, entities_at_start, churned, c...  Churn for each month. An entity is active in a ...
+   2  gold.churn_training     2.91  gold   as_of, events_last_period, events_tot...  A training set for churn, with a row for each m...
+   3  gold.cohort_retention   0.93  gold   cohort, periods_since, active_entities    Cohort retention for each month. An entity is a...
+   4  gold.app_funnel         0.87  gold   period, sessions, entities, complete      A funnel for each month over the steps app_open...
+(4 rows)
+```
+
+- `--config` and `--catalog` say what to search and `--allow` and `--layer` narrow it, as they do for `ldp mcp`. A table
+  that does not exist yet is named on stderr and left out. The quotes around the words are not needed.
+- Only table metadata is read. No row is read, nothing is written, and the command needs no extra, no network and no
+  model. The tables are ranked with BM25, which is in the standard library, so the same tables and the same words always
+  give the same order. A word of the name of a table counts as much as four words of its grain, its owner or its
+  layer, and a word of the description or of a column name counts as much as two. These weights are a choice.
+- The score compares the tables of one search. It says nothing about the tables of another search, and a score of 3
+  is not twice as good a match as a score of 1.5.
+- `--limit N` prints more or fewer than 5 tables, and `--json` prints what the `search_catalog` tool of
+  [`ldp mcp`](#mcp-server-for-agents) returns, with the tables that could not be read under `unavailable`.
+- It matches words and not meanings. On this example `customers who stopped ordering` puts `gold.app_funnel` first with
+  a score of 2.78, only because its description has the word order, in `in that order`. `gold.churn_rate`, the table that
+  the question is about, is second with 0.09, because the only word of the question that it has is `customer`, in its
+  owner, and its description says churn and entity and never says stopped or ordering. Search again with the words of
+  the table, and write a contract in the words that people ask in.
+
+An agent finds a table the same way with the `search_catalog` tool, see
+[Finding a table](docs/agents.md#finding-a-table).
 
 ### Define metrics
 
@@ -1746,6 +1789,7 @@ on stdio and read-only. Install the `mcp` extra, then point your MCP client at `
 | Tool | Returns |
 |---|---|
 | `list_tables()` | Every table |
+| `search_catalog(query, limit)` | The tables that match some words, best first, with the words and the columns that matched, found by what each table says about itself |
 | `describe_table(table)` | Schema, partition spec, row count, snapshots, the latest `_ldp` run and quality status, and freshness |
 | `query(sql, max_rows)` | The result of one read-only SQL statement |
 | `sample_rows(table, n)` | A sample of rows |
