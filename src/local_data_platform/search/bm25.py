@@ -15,11 +15,14 @@ each time, and a long document does not win for being long.
 
 The index is built from the documents when it is made, and nothing is kept on disk, so it is as fresh as the documents
 that it is given.
+
+:class:`FieldIndex` is the second form, for the rows of a table, where each field is measured by itself.
 """
 
 from __future__ import annotations
 
 import math
+from array import array
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -129,4 +132,86 @@ class Index:
         return sorted(hits, key=lambda hit: (-hit.score, hit.key))
 
 
-__all__ = ["B", "Hit", "Index", "K1", "MAX_WORDS_PER_FIELD"]
+TIE = 12
+"""Scores that are the same to this many decimals are the same score, and the documents that have it are ordered by key,
+so that two floats that differ by the order of an addition do not decide who comes first."""
+
+
+class FieldIndex:
+    """BM25F over documents that have fields, in the standard library, as the search of rows scores them.
+
+    :class:`Index` measures the length of a whole document, so a long name or category counts against a document whose
+    description matches. Here each field is measured against the average of that field alone, and the fields are added
+    up before the score of a word stops growing, which is BM25F. It is how the ``fts`` extension of DuckDB 2.0 scores
+    with ``match_bm25`` when it is not told otherwise, with every field worth the same, and the logarithm is base 10
+    as DuckDB's is. So when both count the same words, the same documents get the same score from either, to the
+    precision of a float, and the two engines rank alike.
+
+    For a word, ``tf`` is the sum over the fields of the count of the word in the field divided by
+    ``1 - B + B * length / average``, where ``length`` is how many words the field has in the document and ``average``
+    is that number for the field over all the documents. The score of the word is ``idf * tf * (K1 + 1) / (tf + K1)``
+    with ``idf = log10(1 + (N - n + 0.5) / (n + 0.5))`` for ``n`` documents of ``N`` that have the word in any field,
+    and the score of a document is the sum over the words of the query.
+
+    Args:
+        documents: Each key and its fields, field name to text. A field that is missing, or that has no text, counts
+            nothing.
+        fields: The fields to count. A field of a document that is not in here is not counted.
+    """
+
+    def __init__(self, documents: Mapping[str, Mapping[str, str | None]], fields: Sequence[str]):
+        self._keys = list(documents)
+        self._lengths: list[list[int]] = []
+        totals = [0] * len(fields)
+        # For each stem, the document, the field and the count of each place that it is in, three numbers a place.
+        self._postings: dict[str, tuple[array, array, array]] = {}
+        for position, key in enumerate(self._keys):
+            lengths = []
+            for number, field in enumerate(fields):
+                stems = [stem for stem, _ in tokens(documents[key].get(field) or "")]
+                lengths.append(len(stems))
+                totals[number] += len(stems)
+                for stem, count in Counter(stems).items():
+                    place = self._postings.get(stem)
+                    if place is None:
+                        place = self._postings[stem] = (array("I"), array("I"), array("I"))
+                    place[0].append(position)
+                    place[1].append(number)
+                    place[2].append(count)
+            self._lengths.append(lengths)
+        size = len(self._keys)
+        self._averages = [total / size if size else 0.0 for total in totals]
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+    def search(self, terms: Sequence[tuple[str, str]]) -> list[tuple[str, float]]:
+        """Score the documents that have any of some terms.
+
+        Args:
+            terms: The ``(stem, word)`` pairs of the query, from :func:`~local_data_platform.search.text.query_terms`.
+                A stem that is given twice counts once.
+
+        Returns:
+            The ``(key, score)`` pairs of the documents that have at least one of the stems, best first, and by key
+            when two have the same score (see :data:`TIE`).
+        """
+        size = len(self._keys)
+        scores: dict[int, float] = {}
+        for stem in dict.fromkeys(stem for stem, _ in terms):
+            place = self._postings.get(stem)
+            if place is None:
+                continue
+            frequency: dict[int, float] = {}
+            for position, number, count in zip(*place):
+                normal = 1 - B + B * self._lengths[position][number] / self._averages[number]
+                frequency[position] = frequency.get(position, 0.0) + count / normal
+            have = len(frequency)
+            idf = math.log10(1 + (size - have + 0.5) / (have + 0.5))
+            for position, tf in frequency.items():
+                scores[position] = scores.get(position, 0.0) + idf * tf * (K1 + 1) / (tf + K1)
+        found = [(self._keys[position], score) for position, score in scores.items() if score > 0]
+        return sorted(found, key=lambda item: (-round(item[1], TIE), item[0]))
+
+
+__all__ = ["B", "FieldIndex", "Hit", "Index", "K1", "MAX_WORDS_PER_FIELD", "TIE"]

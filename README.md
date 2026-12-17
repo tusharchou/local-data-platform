@@ -294,6 +294,7 @@ call:
 | `ldp metrics query DIR METRICS [--by DIMS] [--grain GRAIN] [--filter DIM=VALUE] [--from DAY] [--to DAY] [--release RN\|--live] [--sql] [--out FILE] [--raw] [--json]` | Compute metrics from the current release of the gold tables, grouped and filtered, and print them in their format. `--sql` prints the SQL and runs nothing, and `--out` writes CSV, Parquet or JSONL | `metrics.query(folder, metrics, by=..., grain=..., filters=[...])` returns a `pyarrow.Table` |
 | `ldp insights list\|show\|render` | List the insight templates with the question that each answers, show what one template reads, takes and returns, or print the SQL that `ldp run` gives to DuckDB for an insight config. No table is read. See [Insights from a template](#insights-from-a-template) | `insights.templates()`, `insights.get_template(name)`, `Config.from_json(path).source["sql"]` |
 | `ldp search WORDS --config PATH [--catalog SPEC] [--allow TABLES] [--layer LAYER] [--limit N] [--json]` | Rank the tables of some configs or catalogs for some words, or a whole question, and print the best ones with the columns that match. A table is read by its name, description, owner, layer and grain and by the name and description of each column, and no row is read. See [Find a table](#find-a-table) | `search.search_tables(tables, query, limit)` |
+| `ldp search WORDS --table NAME --config PATH [--catalog SPEC] [--column COLUMN] [--id-column COLUMN] [--engine ENGINE] [--limit N] [--json]` | Rank the rows of one table for some words, or a whole question, and print the best ones with their score. The text columns are searched and the rows are ranked with BM25, with DuckDB's full-text search when its `fts` extension is installed and in the standard library when it is not. Nothing is downloaded. See [Search the rows of a table](#search-the-rows-of-a-table) | `search.search(query, table=..., config=...)` |
 | `ldp report check REPORT [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--json]` | Check a report file, or every report file of a folder, and run each of its queries and metric blocks once in a locked-down DuckDB on the gold tables of the current release. It lists the rows, the columns and the time of each, the version of each table that was read, and every problem by its JSON path, and exits with 1 if there is one. See [Define a report](#define-a-report) | `report.check_report(path, window)`, `report.run_queries(report, window)` |
 | `ldp report build REPORT_OR_FOLDER --out PATH [--format html\|md\|json] [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S]` | Run a report as `ldp report check` does and write it as one self-contained HTML page, as Markdown, or as JSON. The page has the key figures, charts drawn inline as SVG, tables and texts, and a footer that names each table that was read with its release and snapshot, the window, the time zone and the time of the build. `--out` is a path, a `file://`, `s3://` or `gs://` address, or `-` for standard output. A report with a problem is not written, and the file that was there stays. Every report shows a data health panel, one row for each table that it read, from the rows of `ldp status`. With `metadata.freshness`, a stale table puts a banner on the report, or with `on_stale` `block` holds it back, writes nothing and exits with 3. A build is recorded as run events in the sinks of `metadata.observability`, and `ldp runs REPORT` lists the builds. Given a folder, it builds every report file of it as a site, a page for each report and an `index.html` with a card for each, and exits with 1 when any report failed. See [Define a report](#define-a-report) | `report.build.build_report(report, window, out=path)`, `report.health.collect(report, reads, now)`, `report.site.build_site(folder, out, window)` |
 | `ldp report send REPORT --window W [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--dry-run] [--force]` | Run a report for a window and send it to each destination of `metadata.delivery`, which is a `slack` channel, a `webhook` or a `file`. Slack gets a message with Block Kit blocks that has the title, the window, each key figure with its change, the first table, the data health and a link to the page. A webhook gets the JSON of `ldp report build --format json`, and a file gets the page. The address of a destination is in the environment variable that the report names and is never printed or recorded. A delivery has an idempotency key made from the report, the window and the destination, and a destination that got the report for the window is skipped, unless `--force` sends it again. HTTP 429 and 5xx answers are sent again with backoff. `--dry-run` prints each payload and sends nothing. `W` is `START/END`, or `yesterday`, `last-week` or `last-month`, counted in the time zone of the report. A report that `metadata.freshness` holds back, or that waits for a pipeline of `metadata.after` that has no published run for the window, is not sent and the exit status is 3, and the exit status is 1 when a destination did not get the report. See [Define a report](#define-a-report) and [Send a report on a schedule](#send-a-report-on-a-schedule) | `report.deliver.send_report(report, window)`, `report.deliver.slack_payload(run)` |
@@ -947,6 +948,72 @@ rank  table                  score  layer  columns that match                   
 
 An agent finds a table the same way with the `search_catalog` tool, see
 [Finding a table](docs/agents.md#finding-a-table).
+
+### Search the rows of a table
+
+`ldp search` finds a table. `ldp search --table` finds the rows of one table, for a small business that has listings,
+such as restaurants, vendors or profiles, and wants a search box without a search server. It takes some words, or a
+whole question, reads the text columns of the table and prints the rows that say the most about them. On the restaurant
+example, after `make demo-warehouse`, which needs the `dbt` and `excel` extras, it looks like this.
+
+```bash
+ldp search --table restaurants --config ldp_demo/restaurant/config "quiet vegetarian place for a family dinner"
+```
+
+```text
+5 of 6 rows of raw.restaurants match "quiet vegetarian place for a family dinner" (stdlib)
+rank  score  restaurant_id  name             location   cuisine       description
+----  -----  -------------  ---------------  ---------  ------------  ----------------------------------------
+   1   1.31  R02            Spice Route      Mumbai     North Indian  Slow-cooked curries and tandoor bread...
+   2   0.91  R05            Kolkata Kitchen  Kolkata    Bengali       Home-style Bengali cooking in a famil...
+   3   0.57  R04            Brew & Bun       Mumbai     Cafe          A quiet cafe for coffee, buns and cak...
+   4   0.11  R01            Dosa Corner      Bengaluru  South Indian  A busy breakfast room for dosas, idli...
+   5   0.11  R03            Chaat Junction   Delhi      Street food   Fast, loud street food eaten standing...
+(5 rows)
+```
+
+- `--table` takes the name of the table, or its identifier such as `raw.restaurants` when two tables share a name. By
+  default every text column is searched except the ones named `id` or ending in `_id`, and `--column` names the columns
+  instead (repeat it for more). `--id-column` says which column names a row. By default that is the one column of the
+  primary key that the contract of the table declares, or else the first column.
+- The rows are ranked with BM25, with the length of each text column counted by itself. Two engines do it. DuckDB's
+  full-text search runs when its `fts` extension is installed, a version in the standard library runs when it is not,
+  and the first line of the output says which one ran. `--engine stdlib` pins the standard library, and `--engine fts`
+  fails when the extension is missing. **Nothing is ever downloaded.** To install the extension once, with a network,
+  run `python -c "import duckdb; duckdb.sql('INSTALL fts')"`. On this example both engines give the same rows with the
+  same scores. They can differ when they make different words of a text. The extension counts `tradition` and
+  `traditional` as one word and the standard library counts two. A text beyond ASCII can differ too, because the
+  standard library folds it with NFKD and `casefold`, which read the German sharp s as `ss` and a superscript two as a
+  plain `2`, and drops every word of one letter, where the extension lowers the case, takes the accents off and drops
+  only the one-letter words of ASCII. `--engine stdlib` gives the same ranking on every machine.
+- Only the words are compared, and not what they mean. `calm` finds no row on this example, though the description of
+  Brew & Bun calls it a quiet cafe, and `peaceful dinner` finds two restaurants for the word dinner alone. Write the
+  descriptions in the words that people ask in. A word is a run of letters and digits, so a language that is written
+  without spaces, such as Chinese, has one word for each run of text, and a row is found by the whole run and not by a
+  part of it. In a script that writes its vowels as marks, such as Devanagari or Thai, the standard library cuts a word
+  at each mark and drops the pieces of one letter. So it finds a row by a part of a Thai word, and little or nothing in
+  Devanagari, where most pieces are of one letter, and the extension takes the marks off and keeps the word.
+- The index is built in memory when a table is first searched. It is kept until the table gets a new snapshot, so rows
+  that are added are found by the next search, and the 8 indexes used last are kept, one for each table with the id
+  column, the columns and the engine that were searched. Nothing is written anywhere. A table of more than
+  100,000 rows is refused, and the `max_rows` argument of `search` raises that if the memory is there.
+- `--limit N` prints more or fewer than 10 rows, and `--json` prints every column of each row whole, where the table of
+  text cuts a cell at 40 characters.
+
+From Python the same search is one call, and the same code works on any table that has a few text columns.
+
+```python
+from local_data_platform.search import search
+
+result = search("quiet vegetarian place for a family dinner", table="restaurants",
+                config="ldp_demo/restaurant/config")
+result.get().row["name"]  # "Spice Route", the best row
+result.rank_of("R04")  # 3, where Brew & Bun is among the rows returned
+result.matches  # 5, how many of the 6 restaurants say at least one of the words
+```
+
+There is no tool for this in [`ldp mcp`](#mcp-server-for-agents). An agent that needs rows writes SQL for the `query`
+tool, and it finds the table with `search_catalog`.
 
 ### Define metrics
 

@@ -58,8 +58,20 @@ jobs:
         run: |
           python -c "import duckdb, pyarrow, pyiceberg; print('pyiceberg', pyiceberg.__version__, '| pyarrow', pyarrow.__version__, '| duckdb', duckdb.__version__)"
           python -m pip show mcp moto marimo altair | grep -E "^(Name|Version)"
+      # The search of rows (`ldp search --table`) runs on DuckDB's fts extension when it is installed, and ldp itself never
+      # downloads it. This step installs it, so that the tests of that engine run here, and LDP_REQUIRE_FTS makes them fail
+      # and not skip if it is missing. The repository of DuckDB's extensions is a network call, so it is tried three times.
+      - name: Install DuckDB's fts extension, for the tests of the record search
+        run: |
+          for attempt in 1 2 3; do
+            python -c "import duckdb; duckdb.sql('INSTALL fts')" && exit 0
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          exit 1
       # Offline: the Spark and REST integration tests skip here. They run in jvm.yml, which is opt-in.
       - name: Test
+        env:
+          LDP_REQUIRE_FTS: "1"
         run: make test PY=python
 
   # The tests marked `dbt` need the dbt extra, which is not part of dev. They skip in the `test` job.

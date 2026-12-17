@@ -1,8 +1,9 @@
 """Deterministic synthetic data for a small restaurant chain: the dataset every layer of the restaurant example uses.
 
 Six restaurants in five cities, a menu, 150 customers, their orders from January to early August 2026, the order
-lines, and some reviews. The same ``seed`` always gives the same files, and nothing here needs a network or a
-random-number library beyond :mod:`random`.
+lines, and some reviews. Each restaurant and each menu item has a ``description`` of a sentence or two, which is the
+text that ``ldp search --table`` finds them by. The same ``seed`` always gives the same files, and nothing here needs a
+network or a random-number library beyond :mod:`random`.
 
 The orders arrive the way a restaurant system exports them, in dated batches:
 
@@ -96,28 +97,84 @@ RETRY_RATE = 0.02
 RESENT_RATE = 0.005
 """The share of the events that are sent once more the next morning."""
 
+# Each restaurant is (id, name, city, cuisine, opened, description). The description is what the restaurant says about
+# itself in a sentence or two, and what the record search of ``ldp search --table`` reads.
 RESTAURANTS = (
-    ("R01", "Dosa Corner", "Bengaluru", "South Indian", dt.datetime(2023, 6, 1, 9, 0)),
-    ("R02", "Spice Route", "Mumbai", "North Indian", dt.datetime(2022, 11, 15, 9, 0)),
-    ("R03", "Chaat Junction", "Delhi", "Street food", dt.datetime(2024, 2, 10, 9, 0)),
-    ("R04", "Brew & Bun", "Mumbai", "Cafe", dt.datetime(2024, 9, 1, 9, 0)),
-    ("R05", "Kolkata Kitchen", "Kolkata", "Bengali", dt.datetime(2023, 1, 20, 9, 0)),
-    ("R06", "Biryani Bazaar", "Hyderabad", "Biryani", dt.datetime(2025, 3, 5, 9, 0)),
+    ("R01", "Dosa Corner", "Bengaluru", "South Indian", dt.datetime(2023, 6, 1, 9, 0),
+     "A busy breakfast room for dosas, idli and filter coffee. The whole menu is vegetarian."),
+    ("R02", "Spice Route", "Mumbai", "North Indian", dt.datetime(2022, 11, 15, 9, 0),
+     "Slow-cooked curries and tandoor breads in a large, quiet dining room. Many vegetarian dishes, and tables for "
+     "family dinners."),
+    ("R03", "Chaat Junction", "Delhi", "Street food", dt.datetime(2024, 2, 10, 9, 0),
+     "Fast, loud street food eaten standing at the counter. All vegetarian, and open late."),
+    ("R04", "Brew & Bun", "Mumbai", "Cafe", dt.datetime(2024, 9, 1, 9, 0),
+     "A quiet cafe for coffee, buns and cakes, with a few tables in the garden. Vegetarian snacks all day."),
+    ("R05", "Kolkata Kitchen", "Kolkata", "Bengali", dt.datetime(2023, 1, 20, 9, 0),
+     "Home-style Bengali cooking in a family-run dining room, busiest at dinner. Fish and mutton, with a few "
+     "vegetarian dishes."),
+    ("R06", "Biryani Bazaar", "Hyderabad", "Biryani", dt.datetime(2025, 3, 5, 9, 0),
+     "Casual tables for groups, with biryani cooked in sealed pots. Chicken, mutton and vegetable versions."),
 )
-# Six items for each restaurant: (name, category, price).
+# Six items for each restaurant: (name, category, price, description).
 MENUS = {
-    "R01": (("Masala dosa", "main", 120), ("Idli sambar", "main", 80), ("Medu vada", "starter", 70),
-            ("Rava kesari", "dessert", 60), ("Filter coffee", "drink", 40), ("Uttapam", "main", 110)),
-    "R02": (("Butter chicken", "main", 340), ("Dal makhani", "main", 260), ("Paneer tikka", "starter", 280),
-            ("Garlic naan", "main", 60), ("Gulab jamun", "dessert", 90), ("Sweet lassi", "drink", 80)),
-    "R03": (("Pani puri", "starter", 60), ("Aloo tikki chaat", "starter", 90), ("Dahi bhalla", "starter", 100),
-            ("Pav bhaji", "main", 140), ("Kulfi", "dessert", 70), ("Masala chai", "drink", 30)),
-    "R04": (("Cappuccino", "drink", 180), ("Cold brew", "drink", 200), ("Bun maska", "starter", 90),
-            ("Croissant", "main", 150), ("Cheesecake", "dessert", 240), ("Veg sandwich", "main", 190)),
-    "R05": (("Kosha mangsho", "main", 380), ("Luchi", "main", 90), ("Aloo posto", "main", 180),
-            ("Fish fry", "starter", 260), ("Mishti doi", "dessert", 80), ("Aam panna", "drink", 70)),
-    "R06": (("Chicken biryani", "main", 320), ("Mutton biryani", "main", 420), ("Mirchi ka salan", "starter", 120),
-            ("Double ka meetha", "dessert", 110), ("Irani chai", "drink", 40), ("Veg biryani", "main", 240)),
+    "R01": (("Masala dosa", "main", 120, "Crisp rice and lentil crepe filled with spiced potato, with coconut chutney "
+                                         "and sambar. Vegetarian."),
+            ("Idli sambar", "main", 80, "Steamed rice cakes with a lentil and vegetable stew. Light and mild. "
+                                        "Vegetarian."),
+            ("Medu vada", "starter", 70, "Fried lentil doughnuts, crisp outside and soft inside, with coconut chutney. "
+                                         "Vegetarian."),
+            ("Rava kesari", "dessert", 60, "Sweet semolina pudding with saffron, ghee and cashews. Vegetarian."),
+            ("Filter coffee", "drink", 40, "Strong South Indian coffee with hot milk, served in a steel tumbler."),
+            ("Uttapam", "main", 110, "Thick rice and lentil pancake topped with onion, tomato and green chilli. "
+                                     "Vegetarian.")),
+    "R02": (("Butter chicken", "main", 340, "Tandoori chicken in a mild creamy tomato and butter sauce."),
+            ("Dal makhani", "main", 260, "Black lentils and kidney beans simmered overnight with butter and cream. "
+                                         "Vegetarian."),
+            ("Paneer tikka", "starter", 280, "Cubes of cottage cheese marinated in yoghurt and spices and grilled in "
+                                             "the tandoor. Vegetarian."),
+            ("Garlic naan", "main", 60, "Leavened bread baked in the tandoor and brushed with garlic butter. "
+                                        "Vegetarian."),
+            ("Gulab jamun", "dessert", 90, "Milk dumplings fried and soaked in rose and cardamom syrup. Vegetarian."),
+            ("Sweet lassi", "drink", 80, "Cold yoghurt drink sweetened with sugar and a little rose water. "
+                                         "Vegetarian.")),
+    "R03": (("Pani puri", "starter", 60, "Hollow crisp shells filled with spiced potato and chickpeas, dipped in tangy "
+                                         "mint water. Vegetarian."),
+            ("Aloo tikki chaat", "starter", 90, "Fried potato patties with yoghurt, tamarind and mint chutney. "
+                                                "Vegetarian."),
+            ("Dahi bhalla", "starter", 100, "Soft lentil dumplings in whisked yoghurt with tamarind and spices. "
+                                            "Vegetarian."),
+            ("Pav bhaji", "main", 140, "Mashed spiced vegetables cooked on a griddle with butter, with soft buttered "
+                                       "rolls. Vegetarian."),
+            ("Kulfi", "dessert", 70, "Dense Indian ice cream with milk, cardamom and pistachio. Vegetarian."),
+            ("Masala chai", "drink", 30, "Black tea boiled with milk, ginger and spices. Vegetarian.")),
+    "R04": (("Cappuccino", "drink", 180, "Espresso with steamed milk and a thick layer of foam."),
+            ("Cold brew", "drink", 200, "Coffee steeped in cold water for twelve hours and served over ice. "
+                                        "No milk."),
+            ("Bun maska", "starter", 90, "A soft sweet bun split and spread with butter. Vegetarian."),
+            ("Croissant", "main", 150, "Flaky butter pastry baked each morning. Vegetarian."),
+            ("Cheesecake", "dessert", 240, "Baked cream cheese cake on a biscuit base with berry sauce. Vegetarian."),
+            ("Veg sandwich", "main", 190, "Grilled bread with cucumber, tomato, cheese and green chutney. "
+                                          "Vegetarian.")),
+    "R05": (("Kosha mangsho", "main", 380, "Mutton cooked slowly with onion, yoghurt and spices until the sauce is "
+                                           "thick and dark. Spicy."),
+            ("Luchi", "main", 90, "Puffed deep-fried bread made from fine white flour, eaten with curry. "
+                                  "Vegetarian."),
+            ("Aloo posto", "main", 180, "Potatoes cooked in a paste of white poppy seeds. Mild. Vegetarian."),
+            ("Fish fry", "starter", 260, "Fillets of river fish coated in spiced breadcrumbs and fried, with mustard "
+                                         "sauce."),
+            ("Mishti doi", "dessert", 80, "Sweet yoghurt set in clay pots with caramelised sugar. Vegetarian."),
+            ("Aam panna", "drink", 70, "Cooling drink of raw mango, mint and roasted cumin. Vegetarian.")),
+    "R06": (("Chicken biryani", "main", 320, "Rice and chicken cooked together in a sealed pot with saffron and "
+                                             "spices, with raita."),
+            ("Mutton biryani", "main", 420, "Rice and mutton layered and slow-cooked in a sealed pot. Rich and "
+                                            "spicy."),
+            ("Mirchi ka salan", "starter", 120, "Green chillies in a sauce of peanuts, sesame and tamarind. Spicy. "
+                                                "Vegetarian."),
+            ("Double ka meetha", "dessert", 110, "Bread pudding fried in ghee, soaked in saffron milk and topped with "
+                                                 "nuts. Vegetarian."),
+            ("Irani chai", "drink", 40, "Sweet milky tea brewed strong and served in small cups."),
+            ("Veg biryani", "main", 240, "Rice and mixed vegetables cooked together in a sealed pot with saffron. "
+                                         "Vegetarian.")),
 }
 FIRST_NAMES = ("Aarav", "Diya", "Kabir", "Meera", "Rohan", "Isha", "Vikram", "Anaya", "Arjun", "Tara", "Neel",
                "Sana", "Dev", "Riya", "Kiran")
@@ -432,11 +489,12 @@ def generate(seed: int = SEED) -> Dataset:
     The numbers do not depend on the Python version: each random stream is seeded with text, and only
     ``random()`` is called on it.
     """
-    restaurants = [{"restaurant_id": rid, "name": name, "location": city, "cuisine": cuisine, "created_at": created}
-                   for rid, name, city, cuisine, created in RESTAURANTS]
+    restaurants = [{"restaurant_id": rid, "name": name, "location": city, "cuisine": cuisine, "created_at": created,
+                    "description": description}
+                   for rid, name, city, cuisine, created, description in RESTAURANTS]
     menu = [{"menu_item_id": f"M{number:03d}", "restaurant_id": rid, "name": name, "category": category,
-             "price": price}
-            for number, (rid, name, category, price) in enumerate(
+             "price": price, "description": description}
+            for number, (rid, name, category, price, description) in enumerate(
                 ((rid, *item) for rid, items in MENUS.items() for item in items), start=1)]
     menu_by_restaurant = {rid: [item for item in menu if item["restaurant_id"] == rid] for rid in MENUS}
 
@@ -554,6 +612,8 @@ def _money(value: float) -> str:
     return f"{value:.2f}"
 
 
+RESTAURANT_COLUMNS = ("restaurant_id", "name", "location", "cuisine", "created_at", "description")
+MENU_ITEM_COLUMNS = ("menu_item_id", "restaurant_id", "name", "category", "price", "description")
 ORDER_COLUMNS = ("order_id", "restaurant_id", "customer_id", "order_ts", "channel", "total_amount", "updated_at")
 LINE_COLUMNS = ("order_id", "line_no", "menu_item_id", "quantity", "unit_price")
 DROP_LINE_COLUMNS = (*LINE_COLUMNS, "order_ts")
@@ -576,9 +636,9 @@ def write_restaurants_xlsx(path: str | Path, dataset: Dataset) -> Path:
     about.append(["The sheet Restaurants has one row for each restaurant."])
     sheet = workbook.create_sheet("Restaurants")
     sheet.append(["Restaurants, exported 2026-07-31"])
-    sheet.append(["restaurant_id", "name", "location", "cuisine", "created_at"])
+    sheet.append(list(RESTAURANT_COLUMNS))
     for row in dataset.restaurants:
-        sheet.append([row["restaurant_id"], row["name"], row["location"], row["cuisine"], row["created_at"]])
+        sheet.append([row[column] for column in RESTAURANT_COLUMNS])
     workbook.save(path)
     return path
 
@@ -589,8 +649,7 @@ def _write_customers(folder: Path, dataset: Dataset) -> Path:
 
 
 def _write_menu_items(folder: Path, dataset: Dataset) -> Path:
-    return _write_csv(folder / "menu_items.csv", ("menu_item_id", "restaurant_id", "name", "category", "price"),
-                      dataset.menu_items, {"price": _money})
+    return _write_csv(folder / "menu_items.csv", MENU_ITEM_COLUMNS, dataset.menu_items, {"price": _money})
 
 
 def _write_reviews(folder: Path, dataset: Dataset) -> Path:
@@ -607,8 +666,7 @@ def write_dimensions(folder: str | Path, dataset: Dataset) -> list[Path]:
     """
     folder = Path(folder)
     return [
-        _write_csv(folder / "restaurants.csv", ("restaurant_id", "name", "location", "cuisine", "created_at"),
-                   dataset.restaurants, {"created_at": _stamp}),
+        _write_csv(folder / "restaurants.csv", RESTAURANT_COLUMNS, dataset.restaurants, {"created_at": _stamp}),
         _write_customers(folder, dataset),
         _write_menu_items(folder, dataset),
         _write_reviews(folder, dataset),

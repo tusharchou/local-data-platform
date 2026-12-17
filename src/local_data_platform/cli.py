@@ -34,6 +34,7 @@ Commands::
     ldp report build REPORT --out PATH [--format html|md|json] [--window WINDOW] [--release RN | --live]   (report.cli)
     ldp insights list|show|render ...      (insights.cli)
     ldp search WORDS --config PATH [--catalog SPEC] [--allow TABLES] [--layer LAYER] [--limit N] [--json]   (search.cli)
+    ldp search WORDS --table NAME --config PATH [--column COLUMN] [--id-column COLUMN] [--engine ENGINE]   (search.cli)
 
 The commands in the second group are added by the ``add_cli`` function of the module named
 next to them (``docs/design/v0_1_1_platform.md`` C9).

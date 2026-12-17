@@ -24,6 +24,11 @@ make test      # pytest, offline; the Spark and REST integration tests skip
 The Spark tests are opt-in with `make spark-test` (`LDP_RUN_SPARK=1`), and the REST catalog tests
 with `make rest-test` (`LDP_RUN_REST=1`). Both need [scala-cli](https://scala-cli.virtuslab.org).
 
+The tests of the DuckDB engine of `ldp search --table` skip when DuckDB's `fts` extension is not installed, because
+`ldp` never downloads an extension. To run them, install it once, with a network, by running
+`python -c "import duckdb; duckdb.sql('INSTALL fts')"`. CI does that and sets `LDP_REQUIRE_FTS=1`, so that these
+tests fail there and do not skip when the extension is missing.
+
 ## Building & Serving Documentation
 
 ```sh

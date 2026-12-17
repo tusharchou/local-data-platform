@@ -121,6 +121,35 @@ standard library and no model. `search_tables` reads the tables that discovery f
 is BM25 over any documents that have weighted fields. [Finding a table](agents.md#finding-a-table) shows what an agent
 gets back.
 
+`ldp search --table` and `search` rank the rows of a table. `search` finds the table in some configs or catalogs, reads
+its current snapshot and ranks its text columns for the words, and `search_records` does the same for a table that
+`discover_tables` already found. The result has the rows in rank order, `get(rank)` for the row at a rank and
+`rank_of(row_id)` for the rank of a row. Two engines rank the rows with the same formula, which is BM25F with the length
+of each column counted by itself. `FieldIndex` is the one in the standard library, and DuckDB's `fts` extension is the
+other, used by `engine="auto"` when it is installed. **No engine downloads anything.** The extension is installed once,
+by a person, with `python -c "import duckdb; duckdb.sql('INSTALL fts')"`, and without it `engine="fts"` raises
+`EngineNotFound` and `engine="auto"` uses the standard library. So it does with a file that is there and cannot be
+loaded, such as a copy that stopped, and its message says to install it again with `FORCE INSTALL fts`, which `INSTALL`
+does not do over a file. The `fts` engine was checked with DuckDB 2.0.1. DuckDB 1.1.0 keeps the extension inside its
+Python package, where `LOAD` does not look, so there `engine="fts"` raises `EngineNotFound` however it is installed.
+They give a row the same score when they count the same words, and they can count different words. DuckDB cuts the ends
+of words with the Porter stemmer and the `stem` of the standard library is lighter, so `tradition` and `traditional` are
+one word for DuckDB and two for the standard library. A text beyond ASCII can differ too, because the standard library
+folds it with NFKD and `casefold`, which read the German sharp s as `ss` and a superscript two as a plain `2`, and drops
+every word of one character, where DuckDB lowers the case, takes the accents off and drops only the words of one
+character that are ASCII. A script that writes its vowels as marks, such as Devanagari, has few words or none for the
+standard library, which cuts a word at each mark, and DuckDB takes the marks off and keeps the word.
+`engine="stdlib"` gives the same ranking on every machine.
+
+The 8 indexes used last are kept in memory, one for each table with the id column, the columns and the engine that were
+searched. Each is tied to the snapshot of the table it was built from, and is built again after the table changes.
+`SearchResult.cached` is true when the search reused an index that an earlier search built, and `clear_cache` frees
+them all. A table of more than `max_rows` rows, 100,000 by default, is
+refused and not cut. On one laptop, with made-up text, building the index of 100,000 rows of three text columns took 2.3
+seconds with the standard library and 1.4 with DuckDB, a search then took 5.5 and 11.8 milliseconds, and the process
+peaked at 171 MB and 399 MB. At 10,000 rows the two built the index in 0.22 and 0.18 seconds. It was one run on one
+machine, so read the figures as the order of magnitude.
+
 ::: local_data_platform.search
     options:
       heading_level: 3
@@ -133,7 +162,13 @@ gets back.
         - TableHit
         - TableDocument
         - Column
+        - search
+        - search_records
+        - SearchResult
+        - RecordHit
+        - clear_cache
         - Index
+        - FieldIndex
         - Hit
         - query_terms
         - stem

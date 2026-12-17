@@ -259,10 +259,30 @@ def test_the_dimensions_are_written_as_csv_and_need_no_excel_reader(tmp_path, da
 
     assert [path.name for path in written] == ["restaurants.csv", "customers.csv", "menu_items.csv", "reviews.csv"]
     restaurants = read_csv(tmp_path / "restaurants.csv")
-    assert list(restaurants[0]) == ["restaurant_id", "name", "location", "cuisine", "created_at"]
+    assert list(restaurants[0]) == ["restaurant_id", "name", "location", "cuisine", "created_at", "description"]
     assert len(restaurants) == 6 and len(read_csv(tmp_path / "customers.csv")) == 150
-    assert len(read_csv(tmp_path / "menu_items.csv")) == 36 and len(read_csv(tmp_path / "reviews.csv")) == 94
+    menu = read_csv(tmp_path / "menu_items.csv")
+    assert len(menu) == 36 and len(read_csv(tmp_path / "reviews.csv")) == 94
+    assert list(menu[0]) == ["menu_item_id", "restaurant_id", "name", "category", "price", "description"]
     assert restaurants[0]["created_at"] == dataset.restaurants[0]["created_at"].strftime("%Y-%m-%d %H:%M:%S")
+    assert restaurants[1]["description"] == dataset.restaurants[1]["description"] != ""
+
+
+def test_every_restaurant_and_every_menu_item_has_a_short_description_of_its_own(dataset):
+    for rows in (dataset.restaurants, dataset.menu_items):
+        descriptions = [row["description"] for row in rows]
+        assert all(text and text == text.strip() and text.endswith(".") for text in descriptions)
+        assert len(set(descriptions)) == len(descriptions), "two rows share a description"
+        assert max(len(text.split()) for text in descriptions) <= 25, "a description is a sentence or two"
+    assert [row["name"] for row in dataset.restaurants] == [item[1] for item in generate.RESTAURANTS]
+
+
+@pytest.mark.parametrize("name", ["restaurants", "menu_items"])
+def test_the_schema_check_of_a_config_names_every_column_that_the_generator_writes_for_it(dataset, name):
+    config = json.loads((EXAMPLE / "config" / f"{name}.json").read_text())
+    (schema,) = [check for check in config["metadata"]["quality"]["checks"] if check["check"] == "schema"]
+    assert list(schema["columns"]) == list(getattr(dataset, name)[0])
+    assert schema["columns"]["description"] == "string"
 
 
 def test_the_restaurant_workbook_has_a_title_row_and_an_about_sheet_first(tmp_path, dataset):
@@ -270,9 +290,10 @@ def test_the_restaurant_workbook_has_a_title_row_and_an_about_sheet_first(tmp_pa
 
     table = Excel("restaurants", path, sheet="Restaurants", header_row=2).get()
 
-    assert table.column_names == ["restaurant_id", "name", "location", "cuisine", "created_at"]
+    assert table.column_names == ["restaurant_id", "name", "location", "cuisine", "created_at", "description"]
     assert table.num_rows == 6 and str(table.schema.field("created_at").type) == "timestamp[us]"
     assert table.column("name").to_pylist()[:2] == ["Dosa Corner", "Spice Route"]
+    assert table.column("description").to_pylist() == [row["description"] for row in dataset.restaurants]
     from local_data_platform.exceptions import ConfigError
 
     with pytest.raises(ConfigError, match=r"\(sheet 'Restaurants'\): the header cell B1 is empty"):

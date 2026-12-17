@@ -25,9 +25,11 @@ import pyarrow.parquet as pq
 import pytest
 
 from local_data_platform import Config
+from local_data_platform.cli import main
 from local_data_platform.format.iceberg import Iceberg
+from local_data_platform.search import clear_cache, search
 from local_data_platform.spec import DEFAULT_KIND, kind_of_file
-from tests.support import load_example_module
+from tests.support import load_example_module, requires_fts_extension, restaurant_raw_tables
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = REPO_ROOT / "examples"
@@ -259,6 +261,120 @@ def test_the_revenue_step_of_the_monitoring_layer_reads_the_gold_table_and_raise
               for line in map(json.loads, (work / ".ldp" / "alerts.jsonl").read_text().splitlines())]
     assert {("monitor.error", "metric.revenue.value"), ("monitor.resolved", "metric.revenue.value")} <= set(events)
     assert len(events) == 8
+
+
+# ------------------------------------------------------------------- the record search of the restaurant example
+#
+# The restaurants and the menu items of the example have a description each, and ``ldp search --table`` ranks them for
+# the words of a question. The raw tables come from the CSV files of the generator, with no dbt and no Excel reader.
+# These are the questions of the first run of the search over the example, and none was changed or dropped after it.
+# They show that the two engines agree on this data, and that the engine that needs nothing finds the row that a reader
+# would pick where there is one. They are not a measure of how well a search finds what people mean.
+
+DEMO_QUESTION = "quiet vegetarian place for a family dinner"
+RESTAURANT_QUESTIONS = (
+    DEMO_QUESTION, "late night street food", "coffee and cake", "cafe in Mumbai", "biryani for a group",
+    "home style Bengali cooking", "fish and mutton", "breakfast dosa", "open late", "vegetarian", "garden tables",
+    "loud counter food")
+MENU_QUESTIONS = (
+    "spicy mutton dish", "sweet dessert with milk", "cold coffee", "vegetarian main course", "light breakfast",
+    "grilled in the tandoor", "fried lentil snack", "creamy butter sauce", "yoghurt drink",
+    "rice cooked in a sealed pot", "tea with milk and spices", "something with potato", "bread with butter",
+    "sweet with saffron", "fish")
+BEST_ROW = {
+    # restaurants
+    DEMO_QUESTION: "Spice Route", "late night street food": "Chaat Junction", "coffee and cake": "Brew & Bun",
+    "cafe in Mumbai": "Brew & Bun", "biryani for a group": "Biryani Bazaar",
+    "home style Bengali cooking": "Kolkata Kitchen", "fish and mutton": "Kolkata Kitchen",
+    "breakfast dosa": "Dosa Corner", "open late": "Chaat Junction", "garden tables": "Brew & Bun",
+    "loud counter food": "Chaat Junction",
+    # menu items
+    "cold coffee": "Cold brew", "light breakfast": "Idli sambar", "grilled in the tandoor": "Paneer tikka",
+    "fried lentil snack": "Medu vada", "creamy butter sauce": "Butter chicken", "yoghurt drink": "Sweet lassi",
+    "tea with milk and spices": "Masala chai", "bread with butter": "Garlic naan", "sweet with saffron": "Rava kesari",
+    "fish": "Fish fry"}
+"""The row that a reader would pick for a question, where there is one. The questions that are not here, such as
+``vegetarian``, which half of the menu says, are compared between the engines and not judged."""
+
+
+@pytest.fixture(scope="module")
+def raw_tables(tmp_path_factory) -> Path:
+    """The folder of configs of the restaurant example, after its four small raw tables were loaded from CSV."""
+    return restaurant_raw_tables(tmp_path_factory.mktemp("records"))
+
+
+@pytest.fixture(autouse=True)
+def fresh_search_cache():
+    clear_cache()
+    yield
+    clear_cache()
+
+
+def best_three(config: Path, table: str, question: str, engine: str) -> list[str]:
+    result = search(question, table=table, config=config, engine=engine, limit=3)
+    assert result.engine == engine
+    return [hit.row["name"] for hit in result.rows]
+
+
+def questions():
+    return [("restaurants", question) for question in RESTAURANT_QUESTIONS] + [
+        ("menu_items", question) for question in MENU_QUESTIONS]
+
+
+def test_the_command_of_the_roadmap_prints_the_restaurants_that_say_the_most_of_the_question(raw_tables, capsys):
+    assert main(["search", "--table", "restaurants", "--config", str(raw_tables), DEMO_QUESTION]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith(f'5 of 6 rows of raw.restaurants match "{DEMO_QUESTION}" (') and out[0].endswith(")")
+    header = out[1].split()
+    assert header[:4] == ["rank", "score", "restaurant_id", "name"] and header[-1] == "description"
+    shown = [re.split(r"\s{2,}", line.strip()) for line in out[3:8]]
+    assert [row[3] for row in shown] == [
+        "Spice Route", "Kolkata Kitchen", "Brew & Bun", "Dosa Corner", "Chaat Junction"]
+    assert [row[0] for row in shown] == ["1", "2", "3", "4", "5"] and out[-1] == "(5 rows)"
+
+
+def test_every_restaurant_and_menu_item_is_searched_by_its_description_as_well_as_its_name(raw_tables):
+    assert search("quiet", table="restaurants", config=raw_tables, engine="stdlib").columns == (
+        "name", "location", "cuisine", "description")
+    result = search("quiet", table="restaurants", config=raw_tables, engine="stdlib")
+    # Only their descriptions say it, and no name does.
+    assert sorted(hit.row["name"] for hit in result.rows) == ["Brew & Bun", "Spice Route"]
+    assert search("sealed", table="menu_items", config=raw_tables, engine="stdlib").columns == (
+        "name", "category", "description")
+
+
+@pytest.mark.parametrize("question", [question for question in BEST_ROW if question in RESTAURANT_QUESTIONS])
+def test_the_restaurant_that_a_reader_would_pick_is_the_best_row_of_the_standard_library_engine(raw_tables, question):
+    assert best_three(raw_tables, "restaurants", question, "stdlib")[0] == BEST_ROW[question]
+
+
+@pytest.mark.parametrize("question", [question for question in BEST_ROW if question in MENU_QUESTIONS])
+def test_the_menu_item_that_a_reader_would_pick_is_the_best_row_of_the_standard_library_engine(raw_tables, question):
+    assert best_three(raw_tables, "menu_items", question, "stdlib")[0] == BEST_ROW[question]
+
+
+@requires_fts_extension
+@pytest.mark.parametrize("table, question", questions())
+def test_both_engines_give_the_same_top_three_on_the_example(raw_tables, table, question):
+    assert best_three(raw_tables, table, question, "fts") == best_three(raw_tables, table, question, "stdlib")
+
+
+@requires_fts_extension
+@pytest.mark.parametrize("table, question", questions())
+def test_and_the_same_scores_for_them(raw_tables, table, question):
+    fts = search(question, table=table, config=raw_tables, engine="fts", limit=5)
+    stdlib = search(question, table=table, config=raw_tables, engine="stdlib", limit=5)
+    assert fts.matches == stdlib.matches
+    assert [hit.score for hit in fts.rows] == pytest.approx([hit.score for hit in stdlib.rows], rel=1e-9)
+
+
+@pytest.mark.parametrize("table, question", [("restaurants", DEMO_QUESTION), ("menu_items", "spicy mutton dish")])
+def test_a_search_of_the_example_makes_no_connection(raw_tables, monkeypatch, table, question):
+    def refuse(self, address):
+        raise AssertionError(f"the search opened a connection to {address}")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    assert search(question, table=table, config=raw_tables).rows
 
 
 @pytest.mark.parametrize(
