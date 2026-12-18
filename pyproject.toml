@@ -26,6 +26,9 @@ bigquery = ["google-cloud-bigquery>=3.20", "google-auth>=2.20"]
 spark = ["pyspark>=4.0,<4.2"]
 # The read-only MCP server for agents (`ldp mcp`, local_data_platform.mcp_server); see docs/agents.md.
 mcp = ["mcp>=2.2,<3", "duckdb>=1.1"]
+# `ldp ask` and local_data_platform.ask: a model asks the read-only tools of the MCP server, through the Anthropic API. It is not part
+# of the dev extra, so the core install and `make test` never need it and the tests of the loop never need a key. See docs/agents.md.
+llm = ["anthropic>=1.12,<2", "duckdb>=1.1"]
 # AWS object storage. pyarrow's S3FileSystem already does the s3:// IO (fs.py and pyiceberg's default FileIO);
 # boto3 is what pyiceberg needs to SigV4-sign REST catalog requests on AWS ("rest.sigv4-enabled"), such as
 # S3 Tables or the Glue Iceberg REST endpoint. See docs/catalogs.md.

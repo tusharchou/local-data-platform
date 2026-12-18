@@ -112,6 +112,7 @@ More demos, each one a `make` target (see [Development](#development)):
 | `excel` | openpyxl and defusedxml | Excel workbooks (`.xlsx`) as a source, for `ExcelToCSV` and `ExcelToIceberg` |
 | `dbt` | dbt-core, the dbt-duckdb adapter and DuckDB | `ldp dbt`, which runs a dbt project over your Iceberg tables and publishes the models you mark back to Iceberg ([how it works](docs/design/warehousing.md)), and the tests marked `dbt` |
 | `notebook` | marimo, Altair and DuckDB | The local dashboard, `ldp dashboard` ([guide](docs/dashboard.md)), and the [churn notebook](examples/restaurant/README.md#the-churn-notebook) of the restaurant example |
+| `llm` | The Anthropic SDK and DuckDB | `ldp ask`, which asks a model a question about the tables and runs its SQL itself ([guide](#ask-a-question)) |
 | `dev` | pytest, flake8, build, DuckDB, `moto[server]`, the MCP SDK, openpyxl | Working on the library |
 | `docs` | MkDocs and plugins | Building the docs |
 
@@ -295,6 +296,7 @@ call:
 | `ldp insights list\|show\|render` | List the insight templates with the question that each answers, show what one template reads, takes and returns, or print the SQL that `ldp run` gives to DuckDB for an insight config. No table is read. See [Insights from a template](#insights-from-a-template) | `insights.templates()`, `insights.get_template(name)`, `Config.from_json(path).source["sql"]` |
 | `ldp search WORDS --config PATH [--catalog SPEC] [--allow TABLES] [--layer LAYER] [--limit N] [--json]` | Rank the tables of some configs or catalogs for some words, or a whole question, and print the best ones with the columns that match. A table is read by its name, description, owner, layer and grain and by the name and description of each column, and no row is read. See [Find a table](#find-a-table) | `search.search_tables(tables, query, limit)` |
 | `ldp search WORDS --table NAME --config PATH [--catalog SPEC] [--column COLUMN] [--id-column COLUMN] [--engine ENGINE] [--limit N] [--json]` | Rank the rows of one table for some words, or a whole question, and print the best ones with their score. The text columns are searched and the rows are ranked with BM25, with DuckDB's full-text search when its `fts` extension is installed and in the standard library when it is not. Nothing is downloaded. See [Search the rows of a table](#search-the-rows-of-a-table) | `search.search(query, table=..., config=...)` |
+| `ldp ask QUESTION --config PATH [--catalog SPEC] [--allow TABLES] [--layer LAYER] [--model MODEL] [--effort EFFORT] [--max-attempts N] [--max-steps N] [--no-rows] [--live] [--json] [--record FILE\|--replay FILE]` | Answer a question in words. A model reads the tables through the read-only tools of `ldp mcp`, writes SQL, or calls a defined metric, and corrects the SQL when it fails. Then `ldp` runs the SQL of the answer itself and prints it with the rows of that run and the answer, and exits with 1 for an answer that it could not confirm. It needs the `llm` extra and an Anthropic key or sign-in. The question, what the tables say about themselves and, without `--no-rows`, the rows that the tools return go to the Anthropic API. See [Ask a question](#ask-a-question) | `ask.ask(question, configs=[...])` returns an `AskResult` |
 | `ldp report check REPORT [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--json]` | Check a report file, or every report file of a folder, and run each of its queries and metric blocks once in a locked-down DuckDB on the gold tables of the current release. It lists the rows, the columns and the time of each, the version of each table that was read, and every problem by its JSON path, and exits with 1 if there is one. See [Define a report](#define-a-report) | `report.check_report(path, window)`, `report.run_queries(report, window)` |
 | `ldp report build REPORT_OR_FOLDER --out PATH [--format html\|md\|json] [--window W] [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S]` | Run a report as `ldp report check` does and write it as one self-contained HTML page, as Markdown, or as JSON. The page has the key figures, charts drawn inline as SVG, tables and texts, and a footer that names each table that was read with its release and snapshot, the window, the time zone and the time of the build. `--out` is a path, a `file://`, `s3://` or `gs://` address, or `-` for standard output. A report with a problem is not written, and the file that was there stays. Every report shows a data health panel, one row for each table that it read, from the rows of `ldp status`. With `metadata.freshness`, a stale table puts a banner on the report, or with `on_stale` `block` holds it back, writes nothing and exits with 3. A build is recorded as run events in the sinks of `metadata.observability`, and `ldp runs REPORT` lists the builds. Given a folder, it builds every report file of it as a site, a page for each report and an `index.html` with a card for each, and exits with 1 when any report failed. See [Define a report](#define-a-report) | `report.build.build_report(report, window, out=path)`, `report.health.collect(report, reads, now)`, `report.site.build_site(folder, out, window)` |
 | `ldp report send REPORT --window W [--param NAME=VALUE] [--release RN\|--live] [--row-cap N] [--timeout S] [--dry-run] [--force]` | Run a report for a window and send it to each destination of `metadata.delivery`, which is a `slack` channel, a `webhook` or a `file`. Slack gets a message with Block Kit blocks that has the title, the window, each key figure with its change, the first table, the data health and a link to the page. A webhook gets the JSON of `ldp report build --format json`, and a file gets the page. The address of a destination is in the environment variable that the report names and is never printed or recorded. A delivery has an idempotency key made from the report, the window and the destination, and a destination that got the report for the window is skipped, unless `--force` sends it again. HTTP 429 and 5xx answers are sent again with backoff. `--dry-run` prints each payload and sends nothing. `W` is `START/END`, or `yesterday`, `last-week` or `last-month`, counted in the time zone of the report. A report that `metadata.freshness` holds back, or that waits for a pipeline of `metadata.after` that has no published run for the window, is not sent and the exit status is 3, and the exit status is 1 when a destination did not get the report. See [Define a report](#define-a-report) and [Send a report on a schedule](#send-a-report-on-a-schedule) | `report.deliver.send_report(report, window)`, `report.deliver.slack_payload(run)` |
@@ -1460,6 +1462,141 @@ only, every query goes through the tools of `ldp mcp` so that the statement guar
 apply, and the audit records start with `dashboard.`. `--edit` opens the notebook in the marimo editor. The
 [guide](docs/dashboard.md) has the options, what each page shows and what the dashboard can and cannot do.
 
+### Ask a question
+
+`ldp ask` answers a question about your tables in words. A model reads the tables through the read-only tools of
+[`ldp mcp`](#mcp-server-for-agents), writes SQL, and corrects the SQL when DuckDB refuses it. Then `ldp` runs the SQL of
+the answer itself, through the same tools, and prints that SQL, the rows of that run and the answer. The rows are what
+the SQL gave, and not numbers that the model typed into its answer. `ldp` checks that the SQL ran and that it read a
+table of the lake. It does not check that the SQL is the right one, and SQL can hold a value that the model wrote into
+it, so read the SQL before you rely on a number. The command needs the `llm` extra and credentials for the Anthropic
+API, which are the `ANTHROPIC_API_KEY` environment variable, or `ANTHROPIC_AUTH_TOKEN`, or the browser sign-in of
+`ant auth login`. Without them it says how to get them and exits with 1, before it reads a table. On the restaurant
+example, after `make demo-gold`, a question is one command, and its words need no quotes unless a word holds a
+character that your shell reads, such as `?` or an apostrophe.
+
+```bash
+pip install "local-data-platform[llm]"
+ldp ask --config ldp_demo/restaurant/config which city had the most revenue last month
+```
+
+It prints the SQL, the rows, the answer, which version of each table it read and the tokens that the run used, and a
+last line with the path of the transcript. The run below was replayed from a file of responses that was written by
+hand, over the small `gold.gold_orders` table that the tests use, and the page leaves out the line of the transcript,
+whose path is the one of the machine that ran it. It shows the layout of the output and says nothing about how well a
+model answers.
+
+```text
+SQL
+  SELECT city, sum(revenue) AS revenue FROM gold.gold_orders GROUP BY city ORDER BY city
+
+city   revenue
+-----  -------
+Delhi   420.00
+Pune    920.00
+(2 rows)
+
+Answer
+  Pune took the most, 920.00, and Delhi took 420.00.
+
+Read
+  gold.gold_orders: release r1, cut 2026-12-18 18:49:01 UTC (snapshot 3561783905276316014)
+
+Replayed from tests/data/ask/answer_first_try.json, so no model was asked. 4 turns, 0 failed queries, 3920 tokens in, 470 out, 7100 read from the cache.
+```
+
+- The model has `search_catalog`, `list_tables`, `describe_table`, `sample_rows`, `query`, `list_metrics` and
+  `query_metric`, which are 7 of the 10 tools of `ldp mcp`, and all 10 only read. `profile_table` is left out because
+  its answer is made of values of the table, and `table_history` and `get_dataset` because no question needs them. Each
+  call that runs is made by the code that serves an MCP client, so the statement guard, the DuckDB sandbox, the
+  allowlist, the row cap, the timeout and the audit apply as they do for `ldp mcp`. The audit records start with
+  `ask.`, and the run that `ldp` makes of the answer starts with `ask.rerun.`. A call to a tool that was not offered is
+  answered by the loop with an error and is not run or audited. No tool of the model changes a table, and a request to
+  change data is refused by the guard and reported, and the table keeps the snapshot it had. A run does append its
+  audit records to the file and to the `_ldp.audit` table that `ldp mcp` writes, so it writes to the warehouse, and
+  `--no-iceberg-audit` leaves the table alone. `--config` and `--catalog` can be repeated, and the tables of all of them
+  are in one sandbox.
+- The model is told to prefer a metric that a `metrics.json` defines to SQL that it writes, so a question about the
+  churn rate should be answered by `query_metric` with the definition of `churn_rate`, and not by a formula that the
+  model makes up. A test runs a response file that I wrote by hand, in which the model answers through `query_metric`,
+  and what a real model does with the instruction has not been tried. `ldp` runs the metric query and prints it with
+  the SQL that it compiled to.
+  By default that SQL names a view that exists only inside the run, such as
+  `"__ldp_pinned"."gold.gold_orders@1242187400394853951"`, which is the table at the snapshot of the `Read` line, so it
+  does not run in another session as it stands. With `--live` it names the table.
+- Each table is read at the snapshot of its current release, as `ldp report` and `ldp metrics query` read it, so an
+  answer reads the same version of the data as the reports. A table that no release holds is read as it is, and `--live`
+  reads every table as it is now. The `Read` lines say which release and snapshot each table was read at. The release is
+  the one that was current when the run started, so a release that is cut while it runs does not change what it reads.
+  This holds for a table that the SQL names. When DuckDB's iceberg extension is in use, the statement guard lets a query
+  call `iceberg_scan` on the files of a table that is served, and that reads the table as it is now. A query that names
+  no table is not confirmed, whether it holds only constants or calls `iceberg_scan`, but one that mixes the two is read
+  at the release for the table it names and as it is now for the rest. DuckDB reads a name in any case, so
+  `GOLD.GOLD_ORDERS` is the table, and a CTE that has the name of a table and holds constants is not.
+- A query that fails goes back to the model with DuckDB's hint, and the model tries again. A run stops when
+  `--max-attempts` queries have failed, 4 by default, or `--max-steps` turns of the model have been used, 10 by default.
+  It prints the last error, or says that no query had failed when the turns ran out first, and exits with 1. A
+  statement that the guard refuses counts as a failed query.
+- The model ends with a structured reply, which has the SQL, the answer, the tables and metrics it used and what it
+  assumed. The exit status is 0 only for an answer that `ldp` confirmed, which means that `ldp` ran the SQL, or the
+  metric query, itself and that the SQL read a table of the lake. A question that the tables cannot answer prints what
+  is missing and exits with 1, and so do a refusal of the model, a reply that was cut at the token limit, a SQL that
+  does not run when `ldp` runs it, an answer that no query backs and an answer whose SQL names no table of the lake,
+  such as `SELECT 4`. A query that holds a value beside a table, such as
+  `SELECT 'Delhi' AS city, 99999 AS revenue FROM gold.gold_orders`, passes that check and prints that value, which is
+  why the SQL is printed above the rows. An answer needs a query over the tables, so a question that a table's
+  description answers, such as which table holds the orders, is better put to [`ldp search`](#find-a-table).
+- **What goes to the Anthropic API** is the question, the definitions of the tools, what each table says about itself,
+  what the metrics say about themselves, the SQL that the model writes and, unless `--no-rows` is given, what the tools
+  return from the tables. What a table says about itself is what `describe_table` returns, which is its name,
+  description, owner, grain and layer, its columns with their descriptions, its partitioning and sort order, the number
+  of its rows and snapshots, its recent snapshots, its properties with the value of a name that looks like a secret
+  replaced, its freshness and SLA, the status of its latest run, its quality checks, and its table id and format
+  version. What a metric says about itself is what `list_metrics` returns, which is its name, description, owner, the
+  table and measure behind it, its dimensions and grains and the name of the file that defines it, and that goes with
+  `--no-rows` too. What the tools return from the tables is sampled rows, query results
+  and the messages of DuckDB errors and quality checks, which can quote a value. The paths of your config files and of
+  the warehouse are left out of what `list_tables`, `search_catalog` and `describe_table` return, a table that is not
+  built yet included, and so is the file that a table could not be read from, in the `error` or the `reason` of a
+  result. In the message of a call that failed, a word with a slash in it is replaced by `<path>`, unless the model
+  wrote that word itself in the arguments of the call, where a slash is often a division. A query can still ask for a
+  path, for example from `duckdb_views()` when the iceberg extension is in use, and what it gets back is a result like
+  any other. An error that DuckDB writes while a query runs is sent unless `--no-rows` is given, and it can quote a
+  value. Think before you point it at a table that holds personal data.
+- `--no-rows` sends no cell value. `sample_rows` is not offered, `query` and `query_metric` tell the model how many rows
+  came back and the type of each column and no row, an error that can quote a value is replaced by its class, and
+  `describe_table` is cut to the name of the table, how it is served, its contract, its schema, its partitioning and its
+  row count. The model cannot see how a value is spelled, so it can need more attempts. `ldp` still prints the rows of
+  its own run.
+- Each run that gets as far as asking the model writes a transcript to `<warehouse>/.ldp/ask/`, where the warehouse is
+  the first local one of the catalogs that it reads, or the working folder when none is local, and the last line of the
+  output is its path. It holds the question, the model, the effort, every query that the model tried and its status, the
+  tokens with the cache reads, the SQL of the answer and the model that served it, and every call that ran is in the
+  audit file. A transcript holds no result row, but the message of a failed query and the answer can quote a value, so
+  keep it as private as the tables.
+- `--model` is `claude-opus-5-5` and `--effort` is `medium` by default. A model has to support effort, strict tool use
+  and structured outputs. The request asks for the fallback of the API (`fallbacks: "default"` with the beta
+  `server-side-fallback-2026-07-01`), so a model that declines a request can be replaced for it, and the output says when
+  a substitute served the answer. Each turn sends the whole history, so the request asks for prompt caching, and the
+  output counts the tokens that were read from the cache.
+- `--record FILE` saves the responses of the model as a cassette, and `--replay FILE` answers from one with no key, no
+  network and no `anthropic` package, while the tools still run on your tables. A question and its answer can be kept as
+  a test that way. A cassette holds no request and no result of a tool, but what the model wrote can quote a value.
+- `--json` prints one document with the status, the answer, the SQL, the columns and rows of the run of `ldp`, every
+  attempt and the tokens.
+
+From Python it is one call, and the result has the same fields.
+
+```python
+from local_data_platform.ask import ask
+
+result = ask("which city had the most revenue last month", configs=["ldp_demo/restaurant/config"])
+result.ok       # True only for an answer that ldp confirmed, as above
+result.answer   # the words of the answer
+result.sql      # the SQL that ldp ran, and result.rows are the rows of that run
+result.status   # "answered", "cannot_answer", "refused", "attempts_exhausted", "steps_exhausted", ...
+```
+
 ### Open the gold tables in a spreadsheet or a BI tool
 
 A person who works in a spreadsheet or a desktop SQL tool should be able to use a gold table without Python, Iceberg or an
@@ -1878,7 +2015,8 @@ server stops (`--no-iceberg-audit` turns that off).
 has the arguments and the compiled SQL. It reads the current release of the gold tables, and `query` reads the tables
 as they are now. `python examples/agent_client.py` builds a small lake with a gold table, three metrics and a release,
 and calls both tools. `make demo-agent` runs a scripted client against the demo table. See
-[MCP server for agents](docs/agents.md).
+[MCP server for agents](docs/agents.md). `ldp ask` is a client of the read-only tools, with a model of its own, see
+[Ask a question](#ask-a-question).
 
 ## Reproducible datasets and robotics
 
@@ -2101,6 +2239,14 @@ in each release, and the [contributing guide](docs/contributing.md) to get invol
   token and no PDF or PNG of a page, and a report that goes out every morning from a laptop does not go out on a morning
   that the laptop was off. The [reporting guide](docs/reporting.md) lists what else reports cannot do.
 - **The dashboard has no login.** It listens on 127.0.0.1 only, which is enough for a laptop and not for a shared machine.
+- **`ldp ask` confirms that a query ran, and not that it was the right query.** A model can write SQL that is wrong and
+  still runs, such as a join that counts a row twice, and `ldp` runs it and prints its rows. Read the SQL that is printed,
+  and prefer a question that a defined metric answers.
+- **`ldp ask` needs a network and an Anthropic account, and sends to them.** See [what goes to the
+  API](#ask-a-question). `--no-rows` keeps the values back and not the names and the descriptions of the tables.
+- **The tests of `ldp ask` do not call a model.** They replay responses that were written by hand and run the SDK against
+  a server on localhost, so they show that the loop, the guard and the printing work and say nothing about how often a
+  model answers a question right.
 - **An insight is a table that a run makes again.** It reads all of its input and overwrites its table, so it is as
   fresh as its last run. Churn, retention and the training set leave out the latest period, and the other templates mark
   it as not complete.

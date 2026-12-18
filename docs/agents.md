@@ -511,6 +511,26 @@ A call that `ldp dashboard` makes has `dashboard.` in front of its tool name, su
 what a person did at the dashboard can be told from what an agent did. The dashboard writes the JSONL file and not
 `_ldp.audit`. See [A local dashboard in the browser](dashboard.md).
 
+## Asking in words
+
+`ldp ask` is a client of these tools. It gives a model seven of the ten, which are all but `profile_table`,
+`table_history` and `get_dataset`. All ten only read. `profile_table` is left out because its answer is made of values
+of the table, and the other two because no question needs them. `ldp ask` runs each call that the model makes through
+`LakeTools.call()`, and answers a call to a tool that it did not offer with an error, without running or auditing it.
+The guard, the sandbox, the allowlist, the row cap, the timeout and the audit are the ones above, and nothing there is
+switched off or loosened. Its records start with `ask.`, and the run that `ldp` makes of the answer starts with
+`ask.rerun.`. See [Ask a question](https://github.com/tusharchou/local-data-platform#ask-a-question) for what the model
+is sent and what `--no-rows` keeps back.
+
+Two things in `LakeTools` are there for it, and `ldp mcp` sets neither. `LakeTools(..., live=True)` makes `query_metric`
+read the tables as they are now, where it reads the current release otherwise, so that `ldp ask --live` has the metric
+tool and the SQL tool read the same version of a table. `LakeTools.release_pins` is for a caller that holds the tables at
+a release. It maps a table to the release and the snapshot that the caller holds, and `query_metric` reads those in place
+of the newest release, so a release that is cut while the caller works does not move the metric away from the tables.
+`ldp ask` sets it when a run starts and puts back what it found when the run ends, and it lets every table follow its
+latest snapshot again, so the tools of a caller that asks twice are as they were. A table that the caller had put at a
+snapshot with `read_as_of` is not held at it afterwards, since a run reads the tables at its release.
+
 ## From Python
 
 ```python

@@ -172,3 +172,45 @@ machine, so read the figures as the order of magnitude.
         - Hit
         - query_terms
         - stem
+
+## Ask
+
+`ldp ask` and `ask` answer a question about the tables in words. A model is given the read-only tools of `ldp mcp`, which
+`LakeTools.call()` runs, so the guard, the sandbox, the row cap and the audit are the ones of the server. `ask` returns an
+`AskResult` whose `rows` are always the rows of a query that LDP ran through those tools, and never text that the model
+wrote, though a value that the model wrote into its SQL is in the rows as it is. Its `status` is `answered` only when
+that run read a table of the lake and confirmed the answer, which does not mean that the SQL is the right one. `run` is
+the loop over a `LakeTools` and a `ModelClient` that the caller has made, and `AskOptions` holds its limits.
+
+The loop talks to a `ModelClient`, an object with one method, `create(request) -> response`, where both are the plain JSON
+dicts of the Messages API. `AnthropicClient` is the real one and the only code that imports the `anthropic` package, which
+the `llm` extra installs. It returns the JSON body of the API's answer unchanged, so the history of a run is what the model
+wrote, but for the blocks that the loop leaves out of a response that fell back to another model. `ReplayClient` answers
+from a list of responses and keeps a copy of each request, which is what `ldp ask --replay` and the tests of the command
+run on, and `RecordingClient` saves the responses of another client as a cassette that `read_cassette` and
+`ldp ask --replay` read. The tests of the loop use a scripted client of their own.
+
+::: local_data_platform.ask
+    options:
+      heading_level: 3
+      show_source: false
+      members:
+        - ask
+        - run
+        - AskOptions
+        - AskResult
+        - Attempt
+        - Step
+        - TableRead
+        - Usage
+        - ModelClient
+        - AnthropicClient
+        - ReplayClient
+        - RecordingClient
+        - read_cassette
+        - ModelError
+        - ModelAuthError
+        - ModelRequestError
+        - ModelUnavailable
+        - CassetteExhausted
+        - CredentialsNotFound

@@ -29,6 +29,11 @@ The tests of the DuckDB engine of `ldp search --table` skip when DuckDB's `fts` 
 `python -c "import duckdb; duckdb.sql('INSTALL fts')"`. CI does that and sets `LDP_REQUIRE_FTS=1`, so that these
 tests fail there and do not skip when the extension is missing.
 
+The tests of the client of `ldp ask` that run the Anthropic SDK skip when the `llm` extra is not installed. They talk to a
+server on 127.0.0.1 that `tests/ask_server.py` starts and never to the Anthropic API, and they need no key, so run them
+with `pip install -e ".[dev,llm]"`. CI installs the extra. No test of `ldp ask` calls a model, and a change to the
+prompt or to the request has to be tried by hand with a key of your own.
+
 ## Building & Serving Documentation
 
 ```sh

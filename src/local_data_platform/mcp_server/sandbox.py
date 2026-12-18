@@ -72,6 +72,14 @@ def quote_literal(text: str) -> str:
     return "'" + str(text).replace("'", "''") + "'"
 
 
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _fold(name: str) -> str:
+    """The name as DuckDB compares it, which is in lower case for the letters of ASCII and as it is for the others."""
+    return str(name).translate(_ASCII_LOWER)
+
+
 def local_path(uri: str | None) -> str | None:
     """Return the local filesystem path of ``uri``, or ``None`` if it is not a local file.
 
@@ -428,6 +436,22 @@ class DuckDBSandbox:
             registration.snapshot_id = int(snapshot_id)
             registration.held = True
 
+    def unhold(self, identifier: str) -> None:
+        """Let a table that :meth:`read_as_of` holds follow its latest snapshot again. A table that is not held stays.
+
+        Args:
+            identifier: A registered table.
+
+        Raises:
+            KeyError: If the table is not registered.
+        """
+        with self._lock:
+            self._check_open()
+            registration = self._registrations[identifier]
+            if registration.held:
+                registration.held = False
+                self._bind(registration, registration.table.load())
+
     def columns(self, sql_name: str) -> dict[str, str]:
         """The DuckDB type of each column of a table or a pinned view, by lower case name.
 
@@ -462,8 +486,11 @@ class DuckDBSandbox:
         """The registered tables that ``sql`` reads, as identifiers in registration order.
 
         DuckDB serializes the query, and every base table in it, in a subquery or a CTE too, is looked up as the name
-        of a table or as the bare name that points at one. The name of a CTE is not a table, unless it is also the name
-        of one, and then the query counts as a read of the table, which is the safe way to be wrong.
+        of a table, as the bare name that points at one, or as the pinned view of one. DuckDB reads a name in any case,
+        so ``GOLD.GOLD_ORDERS`` is ``gold.gold_orders``. The name of a CTE is not a table, unless it is also the name
+        of one, and then the query counts as a read of the table, which is the safe way to be wrong for a caller that
+        wants to know which tables might be stale. A call to a table function, such as ``iceberg_scan`` over the files
+        of a table, names no table, so it is not found. :meth:`needs_tables` says whether the query reads any.
 
         Returns:
             The identifiers, or ``None`` when DuckDB cannot serialize the query, so a caller that has to be careful
@@ -486,7 +513,7 @@ class DuckDBSandbox:
         def walk(node: Any) -> None:
             if isinstance(node, dict):
                 if node.get("type") == "BASE_TABLE":
-                    named.add((str(node.get("schema_name") or ""), str(node.get("table_name") or "")))
+                    named.add((_fold(node.get("schema_name") or ""), _fold(node.get("table_name") or "")))
                 for child in node.values():
                     walk(child)
             elif isinstance(node, list):
@@ -494,15 +521,45 @@ class DuckDBSandbox:
                     walk(child)
 
         walk(tree)
-        by_alias = {alias: identifier for identifier, item in self._registrations.items() for alias in item.aliases}
-        found: set[str] = set()
+        by_name = {_fold(identifier): identifier for identifier in self._registrations}
+        by_alias = {_fold(alias): identifier for identifier, item in self._registrations.items()
+                    for alias in item.aliases}
+        found: set[str | None] = set()  # None is what the name of a thing that is no table of this sandbox gives
         for schema, name in named:
-            identifier = f"{schema}.{name}" if schema else ""
-            if identifier not in self._registrations:
-                identifier = by_alias.get(name, "") if schema in ("", "main") else ""
-            if identifier:
-                found.add(identifier)
+            if schema == PINNED_SCHEMA:  # in lower case, like the names that are folded
+                identifier = by_name.get(name.rpartition("@")[0])  # "gold.sales@42" is the table gold.sales
+            elif schema in ("", "main"):
+                identifier = by_alias.get(name) or by_name.get(f"main.{name}")
+            else:
+                identifier = by_name.get(f"{schema}.{name}")
+            found.add(identifier)
         return [identifier for identifier in self._registrations if identifier in found]
+
+    def needs_tables(self, sql: str) -> bool:
+        """Whether ``sql`` needs anything that this sandbox serves: a table, a pinned view, or a file of one.
+
+        DuckDB plans the query in an empty database. That database has none of the views of this sandbox, cannot read a
+        file and cannot load an extension, so a name that is the name of a table here has nothing to point at. A query
+        that plans there is made of constants and of what DuckDB makes itself, such as ``range`` or a CTE of constants,
+        and it reads nothing of the lake, whatever its CTEs are called. A query that does not plan there names a
+        table, a pinned view or a file of the lake, whatever case the names are in. Only the planner runs, so no query
+        is executed. It does not say which tables are read, which :meth:`tables_in` does.
+
+        Raises:
+            QueryRejected: If the SQL fails the statement guard.
+        """
+        with self._lock:
+            self._check_open()
+            check_sql(sql, self._con)
+        empty = self._duckdb.connect(":memory:", config={**_CONNECT_CONFIG, "enable_external_access": False,
+                                                         "threads": 1})
+        try:
+            empty.execute(f"EXPLAIN {sql}")
+        except self._duckdb.Error:
+            return True
+        finally:
+            empty.close()
+        return False
 
     # ------------------------------------------------------------------ run
 
