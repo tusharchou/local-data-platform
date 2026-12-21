@@ -44,6 +44,10 @@ LAYERS = ("bronze", "silver", "gold")
 
 GOLD = "gold"
 
+LAYER_ORDER = {GOLD: 0, "silver": 1, "bronze": 2}
+"""Where each layer comes in a list of tables, which is the order that ``ldp gold list``, the search of the catalog and
+the context of ``ldp ask`` all use: the tables that have to describe themselves first, the raw ones last."""
+
 DOCS_KEYS = ("layer", "description", "owner", "grain", "primary_key", "columns", "tags", "refresh")
 """The keys of a ``metadata.docs`` block."""
 
@@ -224,17 +228,25 @@ def read_contract(table: Any) -> Docs | None:
     return docs if docs != Docs() else None
 
 
+def layer_rank(layer: str | None) -> int:
+    """Where a layer comes in a list of tables: ``gold`` 0, ``silver`` 1, ``bronze`` 2, and no layer last, at 3."""
+    return LAYER_ORDER.get(layer or "", len(LAYER_ORDER))
+
+
 def resolve_layer(declared: Any = None, properties: Mapping[str, Any] | None = None,
-                  namespace: str | None = None) -> str | None:
-    """The layer of a table: the one its config declares, else the ``ldp.layer`` of the table, else its namespace.
+                  namespace: str | None = None, name: str | None = None) -> str | None:
+    """The layer of a table: the one its config declares, else the ``ldp.layer`` of the table, else its namespace, else
+    the prefix of its name.
 
     A namespace tells the layer only when it is called ``bronze``, ``silver`` or ``gold``, which is how a dbt model gets
-    its layer from where it is published.
+    its layer from where it is published. A name tells it only when it starts with ``bronze_``, ``silver_`` or
+    ``gold_``, which is how a table that is in no such namespace says it.
 
     Args:
         declared: The ``metadata.docs.layer`` of the config that writes the table, if there is one.
         properties: The properties of the Iceberg table.
         namespace: The namespace of the table.
+        name: The name of the table, without its namespace.
 
     Returns:
         The layer, or ``None`` when nothing says.
@@ -243,8 +255,11 @@ def resolve_layer(declared: Any = None, properties: Mapping[str, Any] | None = N
         text = _text(candidate)
         if text:
             return text
-    name = _text(namespace)
-    return name.lower() if name and name.lower() in LAYERS else None
+    space = _text(namespace)
+    if space and space.lower() in LAYERS:
+        return space.lower()
+    word = (_text(name) or "").lower()
+    return next((layer for layer in LAYERS if word.startswith(f"{layer}_")), None)
 
 
 # ---------------------------------------------------------------------- the check
@@ -474,6 +489,7 @@ def docs_from_dbt_node(node: Mapping[str, Any], *, namespace: str | None = None,
     return block
 
 
-__all__ = ["COMMENT", "DOCS_KEYS", "Docs", "ContractResult", "GOLD", "GRAIN", "LAYER", "LAYERS", "OWNER",
+__all__ = ["COMMENT", "DOCS_KEYS", "Docs", "ContractResult", "GOLD", "GRAIN", "LAYER", "LAYERS", "LAYER_ORDER", "OWNER",
            "PRIMARY_KEY", "PROPERTY_KEYS", "apply_contract", "check_contract", "column_names", "contract_error",
-           "docs_from_dbt_node", "docs_problems", "parse_docs", "pending_changes", "read_contract", "resolve_layer"]
+           "docs_from_dbt_node", "docs_problems", "layer_rank", "parse_docs", "pending_changes", "read_contract",
+           "resolve_layer"]

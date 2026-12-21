@@ -7,8 +7,11 @@ reads the same words, whoever built the table, and a table that says nothing abo
 its columns. Only table metadata is read. No row is read, no query is run and nothing is sent anywhere.
 
 The words are ranked with BM25 (:mod:`local_data_platform.search.bm25`), and a word counts for as much as the weight of
-the field that it is in, see :data:`FIELDS`. A table of the layer ``gold``, which has to describe itself, therefore
-finds its place by its words, and no rule says that a gold table comes first.
+the field that it is in, see :data:`FIELDS`. The layer comes first. A gold table that matches at all is listed before a
+silver table, a silver table before a bronze one, and a table with no layer last, which is the order of
+:func:`~local_data_platform.contracts.layer_rank`, and the score orders the tables of one layer. So a gold table that
+matches by one word is listed before a bronze table that matches by many, and ``score`` and ``matched`` say why each
+one came up.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from local_data_platform.contracts import Docs, read_contract, resolve_layer
+from local_data_platform.contracts import Docs, layer_rank, read_contract, resolve_layer
 from local_data_platform.exceptions import ConfigError
 
 from .bm25 import Index
@@ -96,7 +99,7 @@ class TableHit:
         rank: Its place in the result, from 1.
         table: The identifier of the table.
         score: Its BM25 score. It compares the tables of one search, and a score of one search says nothing about the
-            score of another.
+            score of another. It orders the tables of one layer, and the layer orders the rest.
         layer: The layer of the table, or ``None``.
         owner: Who owns it, or ``None``.
         grain: What one row is, or ``None``.
@@ -140,7 +143,7 @@ class CatalogSearch:
             forms. The stop words are not there.
         searched: How many tables were searched.
         matches: How many of them matched, which may be more than ``hits`` holds.
-        hits: The best tables, best first, at most the limit.
+        hits: The best tables, best first, at most the limit. Best is the layer first and then the score.
     """
 
     query: str
@@ -169,7 +172,7 @@ def document_of(table: ExposedTable) -> TableDocument:
         docs = read_contract(iceberg) or Docs()
         columns = tuple(Column(item.name, str(item.field_type), docs.columns.get(item.name))
                         for item in iceberg.schema().fields)
-        layer = resolve_layer(table.layer, iceberg.properties, ".".join(table.namespace))
+        layer = resolve_layer(table.layer, iceberg.properties, ".".join(table.namespace), table.name)
     except Exception as error:  # noqa: BLE001 - a table that cannot be read can still be found by its name
         return TableDocument(table.identifier, error=str(error))
     return TableDocument(table.identifier, layer, docs.description, docs.owner, docs.grain, columns)
@@ -184,7 +187,8 @@ def search_documents(documents: Sequence[TableDocument], query: str, limit: int 
         limit: How many tables to return at most, which has to be at least 1.
 
     Returns:
-        The tables that have at least one word of the query, best first.
+        The tables that have at least one word of the query, best first: the gold tables, then the silver, the bronze
+        and the tables with no layer, and by score within a layer.
 
     Raises:
         ConfigError: If the query has no word that is not a stop word, so that there is nothing to look for.
@@ -198,7 +202,7 @@ def search_documents(documents: Sequence[TableDocument], query: str, limit: int 
                           "'monthly customer churn'")
     by_identifier = {document.identifier: document for document in documents}
     index = Index({identifier: document.fields() for identifier, document in by_identifier.items()}, FIELDS)
-    found = index.search(terms)
+    found = sorted(index.search(terms), key=lambda hit: (layer_rank(by_identifier[hit.key].layer), -hit.score, hit.key))
     stems = {stem for stem, _ in terms}
     hits = []
     for rank, hit in enumerate(found[:limit], start=1):

@@ -7,8 +7,8 @@ The MCP layer (:mod:`local_data_platform.mcp_server.server`) only translates out
 MCP results, so everything here can be used and tested without the ``mcp`` SDK.
 
 * ``list_tables()``: every allowlisted table, how to name it in SQL, its row count and last commit.
-* ``search_catalog(query, limit)``: the tables that match some words, best first, ranked by BM25 over what each
-  table says about itself, with the words and the columns that matched. It reads table metadata and no row.
+* ``search_catalog(query, limit)``: the tables that match some words, the gold ones first and then by BM25 over what
+  each table says about itself, with the words and the columns that matched. It reads table metadata and no row.
 * ``describe_table(table)``: schema, partition spec, row count, snapshots, freshness, the SLA verdict, and the
   latest ``_ldp`` run and quality status.
 * ``query(sql, max_rows)``: rows of one read-only ``SELECT``/``WITH`` query, capped and timed out.
@@ -188,11 +188,11 @@ def _contract(iceberg_table: Any, exposed: ExposedTable) -> dict[str, Any]:
     It is read from the Iceberg table, where ``ldp run`` and ``ldp gold sync`` write it, so it is the same for every
     client. A table with no contract has ``None`` for the text, which is what an agent can test for. The layer is the
     one that the config of the table declares, else the table's own, else the namespace when that is ``bronze``,
-    ``silver`` or ``gold``.
+    ``silver`` or ``gold``, else the prefix of its name when that is ``bronze_``, ``silver_`` or ``gold_``.
     """
     docs = read_contract(iceberg_table) or Docs()
     names = [item.name for item in iceberg_table.schema().fields]
-    return {"layer": resolve_layer(exposed.layer, iceberg_table.properties, ".".join(exposed.namespace)),
+    return {"layer": resolve_layer(exposed.layer, iceberg_table.properties, ".".join(exposed.namespace), exposed.name),
             "description": docs.description, "owner": docs.owner, "grain": docs.grain,
             "primary_key": list(docs.primary_key), "columns": dict(docs.columns),
             "undocumented_columns": [name for name in names if name not in docs.columns]}
@@ -301,8 +301,8 @@ class LakeTools:
     @classmethod
     def from_sources(cls, configs: Iterable[str | os.PathLike] = (), catalogs: Iterable[str | os.PathLike] = (), *,
                      allow: str | Iterable[str] | None = None, layer: str | None = None,
-                     audit_path: str | os.PathLike | None = None, iceberg_audit: bool = True,
-                     **kwargs: Any) -> LakeTools:
+                     layers: str | Iterable[str] | None = None, audit_path: str | os.PathLike | None = None,
+                     iceberg_audit: bool = True, **kwargs: Any) -> LakeTools:
         """Discover tables, open the audit log and build the tools.
 
         Args:
@@ -310,6 +310,7 @@ class LakeTools:
             catalogs: Catalog spec files.
             allow: The table allowlist.
             layer: ``bronze``, ``silver`` or ``gold`` to serve only the tables of that layer.
+            layers: Some of those layers, to serve their tables and the tables that have no layer. Not with ``layer``.
             audit_path: The JSONL audit file; defaults to :func:`default_audit_path`.
             iceberg_audit: Also audit to ``_ldp.audit`` in the first catalog when
                 :func:`~local_data_platform.mcp_server.audit.iceberg_audit_sink` finds a sink.
@@ -318,7 +319,7 @@ class LakeTools:
         Returns:
             The tools. Close them with :meth:`close`.
         """
-        discovery = discover_tables(configs, catalogs, allow=allow, layer=layer)
+        discovery = discover_tables(configs, catalogs, allow=allow, layer=layer, layers=layers)
         sink = None
         if iceberg_audit and discovery.catalogs:
             first = discovery.catalogs[0]
@@ -346,14 +347,15 @@ class LakeTools:
                      "changed. A table that says nothing about itself has null for those. Call this first.",
                      {"type": "object", "properties": {}, "additionalProperties": False}),
             ToolSpec("search_catalog", "Search the catalog",
-                     f"Find the tables that match some words, best first, when you do not know which table holds "
-                     f"something. Give a few words such as 'monthly customer churn', or a whole question. A table is "
-                     f"read by its name, description, owner, layer and grain and by the name and description of each "
-                     f"column, ranked with BM25, and each result says which of them matched (matched) and lists the "
-                     f"columns that matched (columns), so you can tell why it came up. It matches words and not "
-                     f"meanings, so when nothing fits, search again with other words. It reads table metadata and no "
-                     f"row, and gives at most {MAX_SEARCH_LIMIT} tables. Then call describe_table on the table you "
-                     f"choose.",
+                     f"Find the tables that match some words when you do not know which table holds something. "
+                     f"Give a few words such as 'monthly customer churn', or a whole question. A table is read by its "
+                     f"name, description, owner, layer and grain and by the name and description of each column, "
+                     f"ranked with BM25. The gold tables come first, then the silver ones, the bronze ones and the "
+                     f"ones with no layer, and the score orders the tables of one layer. Each result says which of "
+                     f"them matched (matched) and lists the columns that matched (columns), so you can tell why it "
+                     f"came up. It matches words and not meanings, so when nothing fits, search again with other "
+                     f"words. It reads table metadata and no row, and gives at most {MAX_SEARCH_LIMIT} tables. Then "
+                     f"call describe_table on the table you choose.",
                      {"type": "object", "properties": {
                          "query": {"type": "string", "description": "A few words about what the table holds."},
                          "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH_LIMIT,
@@ -448,7 +450,10 @@ class LakeTools:
 
     def instructions(self) -> str:
         """Server instructions shown to the agent at connect time."""
-        scope = f" of the {self.discovery.layer} layer" if self.discovery.layer else ""
+        layers = self.discovery.layers or ()
+        scope = (f" of the {self.discovery.layer} layer" if self.discovery.layer else
+                 f" of the {' and '.join(layers)} layer{'s' if len(layers) > 1 else ''}, and those that have no layer"
+                 if layers else "")
         return (f"Read-only access to {len(self._tables)} Apache Iceberg tables{scope} through DuckDB. Start with "
                 f"list_tables, which says what each table means and who owns it, or search_catalog when you do not "
                 f"know which table holds what you want, then describe_table, sample_rows or profile_table, which shows "
@@ -723,6 +728,11 @@ class LakeTools:
             "truncated": len(snapshots) > limit,
             "refs": refs,
         })
+
+    def metric_definitions(self) -> Any:
+        """The metrics that this server can answer, as :class:`~local_data_platform.metrics.load.Definitions`, or
+        ``None`` when it has no metrics file or cannot read one. :meth:`list_metrics` says why in the second case."""
+        return self._metric_definitions()[0]
 
     def _metric_definitions(self) -> tuple[Any, list[str]]:
         """The metrics this server can answer, and the problems that stop it from reading some.

@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from local_data_platform.contracts import GOLD, Docs, pending_changes, read_contract, resolve_layer
+from local_data_platform.contracts import GOLD, Docs, layer_rank, pending_changes, read_contract, resolve_layer
 from local_data_platform.exceptions import ConfigError
 from local_data_platform.gold import release as releases
 from local_data_platform.gold.build import GoldConfig, find_configs
@@ -53,7 +53,6 @@ DEFAULT_SAMPLE = 5
 NO_DESCRIPTION = "no description"
 """What a table with no description is shown as. In JSON its description is ``null``."""
 
-_LAYER_ORDER = {GOLD: 0, "silver": 1, "bronze": 2}
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LIST_AT_MOST = 5
 
@@ -541,7 +540,7 @@ def _entry(identifier: str, path: Path, config: Any, *, folder: str, catalogs: A
 
 
 def _order(entry: CatalogEntry) -> tuple[int, str]:
-    return _LAYER_ORDER.get(entry.layer or "", len(_LAYER_ORDER)), entry.table
+    return layer_rank(entry.layer), entry.table
 
 
 def collect(folder: str | os.PathLike, *, all_layers: bool = False, only: str | None = None, detail: bool = False,

@@ -249,6 +249,12 @@ class Scripted:
         return turn(copy.deepcopy(request)) if callable(turn) else copy.deepcopy(turn)
 
 
+def asked(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """The blocks of the first message of a request that come after the lake context: the question, then the note of a
+    run without rows when there is one, then when each table was committed."""
+    return [block for block in request["messages"][0]["content"] if not block["text"].startswith("<lake_context>")]
+
+
 def tool_results(request: dict[str, Any], position: int = -1) -> list[dict[str, Any]]:
     """The ``tool_result`` blocks of the user message at ``position`` of a recorded request."""
     message = request["messages"][position]

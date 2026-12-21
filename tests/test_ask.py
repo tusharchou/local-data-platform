@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -22,10 +23,9 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from local_data_platform import metrics  # noqa: E402
-from local_data_platform.ask import AskOptions, ask  # noqa: E402
+from local_data_platform.ask import DEFAULT_CONTEXT_TOKENS, AskOptions, ask  # noqa: E402
 from local_data_platform.ask.client import ModelAuthError, ModelUnavailable  # noqa: E402
 from local_data_platform.ask.loop import (  # noqa: E402
-    _EDGE,
     _error_text,
     _failure_without_paths,
     _own_text,
@@ -37,6 +37,7 @@ from local_data_platform.ask.loop import (  # noqa: E402
     pin_tables,
 )
 from local_data_platform.ask import result as result_module  # noqa: E402
+from local_data_platform.ask.paths import EDGE as _EDGE  # noqa: E402
 from local_data_platform.ask.result import STATUSES, TRANSCRIPT_FORMAT, AskResult, write_transcript  # noqa: E402
 from local_data_platform.exceptions import ConfigError  # noqa: E402
 from local_data_platform.mcp_server.discovery import discover_tables  # noqa: E402
@@ -47,6 +48,7 @@ from tests.ask_lake import (  # noqa: E402
     D,
     Scripted,
     add_catalog,
+    asked,
     build_lake,
     content_of,
     final,
@@ -879,6 +881,28 @@ def test_by_default_the_tables_are_read_at_the_current_release_and_live_reads_th
     assert live_read.source == "the tables as they are now" and live.live is True
 
 
+def test_the_freshness_says_when_the_snapshot_that_is_read_was_committed_and_which_release_holds_it(lake):
+    snapshot = lake.snapshot_id()
+    time.sleep(1.1)  # a time is told to the second, and the snapshot that comes after the release has to be in another
+    current = lake.ingest()
+
+    def committed(snapshot_id):
+        milliseconds = lake.orders.table().snapshot_by_id(snapshot_id).timestamp_ms
+        return dt.datetime.fromtimestamp(milliseconds / 1000, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def told(client):
+        lines = asked(client.requests[0])[-1]["text"].splitlines()
+        assert lines[0] == "<data_freshness>" and lines[-1] == "</data_freshness>"
+        return [json.loads(line) for line in lines[1:-1]]
+
+    assert committed(snapshot) != committed(current)
+    _, default = run(lake, final(outcome="cannot_answer", answer="x", missing="y"))
+    _, live = run(lake, final(outcome="cannot_answer", answer="x", missing="y"), live=True)
+
+    assert told(default) == [{"table": "gold.gold_orders", "committed_at": committed(snapshot), "release": "r1"}]
+    assert told(live) == [{"table": "gold.gold_orders", "committed_at": committed(current), "release": None}]
+
+
 def test_a_release_that_is_cut_during_the_run_moves_neither_the_metric_nor_the_queries_that_follow(lake):
     def cut_a_release(request):
         lake.ingest()
@@ -1164,10 +1188,10 @@ def test_each_run_writes_a_transcript_that_has_the_questions_the_attempts_and_th
     assert path.parent == lake.root.parent / "transcripts" and path.suffix == ".json" and path.stem == result.id
     body = json.loads(path.read_text())
     assert body["format"] == TRANSCRIPT_FORMAT == "ldp-ask-transcript/1"
-    assert body["limits"] == {"max_attempts": 5, "max_steps": 7}
+    assert body["limits"] == {"max_attempts": 5, "max_steps": 7, "context_tokens": 20000}
     assert (body["question"], body["model"], body["effort"], body["status"], body["ok"]) == (
         "which restaurant had 50 orders", "claude-opus-5-5", "high", "answered", True)
-    assert body["prompt_version"] == "ask-1" and body["sql"] == sample and body["evidence"] == "sql"
+    assert body["prompt_version"] == "ask-2" and body["sql"] == sample and body["evidence"] == "sql"
     assert [(item["sql"], item["status"]) for item in body["attempts"]] == [(broken, "error"), (sample, "ok")]
     assert body["usage"] == {"input_tokens": 4200, "output_tokens": 570, "cache_creation_input_tokens": 100,
                              "cache_read_input_tokens": 2300, "turns": 3}
@@ -1291,9 +1315,9 @@ def test_the_result_is_json_ready_and_has_the_rows_when_asked_for_them(lake):
     assert list(data) == list(result.as_dict())
     assert list(data) == [  # what `ldp ask --json` prints, which people script against
         "id", "started_at", "finished_at", "question", "status", "ok", "message", "model", "served_by", "fallback_ran",
-        "effort", "prompt_version", "live", "no_rows", "answer", "sql", "parameters", "evidence", "metric_query",
-        "row_count", "truncated_rows", "tables_used", "metrics_used", "assumptions", "missing", "reads", "attempts",
-        "steps", "usage", "transcript", "columns", "rows"]
+        "effort", "prompt_version", "live", "no_rows", "context", "answer", "sql", "parameters", "evidence",
+        "metric_query", "row_count", "truncated_rows", "tables_used", "metrics_used", "assumptions", "missing", "reads",
+        "attempts", "steps", "usage", "transcript", "columns", "rows"]
     assert data["truncated_rows"] is False and data["row_count"] == 2
 
 
@@ -1363,7 +1387,7 @@ def test_a_question_can_be_asked_of_a_catalog_alone_with_no_config(lake):
 def test_a_question_of_exactly_the_longest_length_is_asked(lake):
     result, client = run(lake, final(outcome="cannot_answer", answer="x", missing="y"), question="q" * 20_000)
 
-    assert result.status == "cannot_answer" and client.requests[0]["messages"][0]["content"][0]["text"] == "q" * 20_000
+    assert result.status == "cannot_answer" and asked(client.requests[0])[0]["text"] == "q" * 20_000
 
 
 def test_the_tools_that_ask_made_are_closed_when_it_is_done_even_when_the_run_fails(lake, monkeypatch):
@@ -1414,7 +1438,8 @@ def test_tools_and_sources_together_are_refused_and_so_are_options_that_cannot_b
 
 
 @pytest.mark.parametrize("name, value", [
-    ("allow", "gold.*"), ("layer", "gold"), ("live", True), ("max_rows", 5), ("timeout_s", 3),
+    ("allow", "gold.*"), ("layer", "gold"), ("layers", "gold,silver"), ("layers", ["gold"]), ("live", True),
+    ("max_rows", 5), ("timeout_s", 3),
     ("audit_path", "a.jsonl"), ("native", False), ("native", True), ("install_extensions", True),
     ("iceberg_audit", False),
 ])
@@ -1435,6 +1460,7 @@ def test_options_have_the_defaults_of_the_spec():
 
     assert (options.model, options.effort, options.max_attempts, options.max_steps, options.max_tokens) == (
         "claude-opus-5-5", "medium", 4, 10, 16000)
+    assert options.context_tokens == DEFAULT_CONTEXT_TOKENS == 20_000
     with pytest.raises(ValueError, match="effort must be one of low, medium, high, xhigh, max"):
         AskOptions(effort="ultra")
 

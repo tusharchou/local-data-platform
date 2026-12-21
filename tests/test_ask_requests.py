@@ -34,6 +34,7 @@ from local_data_platform.mcp_server.tools import LakeTools  # noqa: E402
 from tests.ask_lake import (  # noqa: E402
     SENTINEL,
     Scripted,
+    asked,
     build_lake,
     content_of,
     final,
@@ -109,11 +110,17 @@ def test_the_model_the_effort_and_the_token_limit_are_the_ones_that_were_asked_f
         "claude-sonnet-5-5", 4000, "max")
 
 
-def test_the_first_message_is_the_question_and_only_the_question(lake):
+def test_the_first_message_is_the_lake_context_the_question_and_when_the_tables_were_committed(lake):
     _, client = run(lake, reply(stop_reason="end_turn"), question="  which city has the most churn?\n")
 
-    assert client.requests[0]["messages"] == [
-        {"role": "user", "content": [{"type": "text", "text": "which city has the most churn?"}]}]
+    [message] = client.requests[0]["messages"]
+    context, question, freshness = message["content"]
+    assert message["role"] == "user"
+    assert context["text"].startswith("<lake_context>\n") and context["text"].endswith("\n</lake_context>")
+    assert context["cache_control"] == {"type": "ephemeral"}  # the breakpoint that ends what never changes
+    assert question == {"type": "text", "text": "which city has the most churn?"}
+    assert freshness["text"].startswith("<data_freshness>\n") and "cache_control" not in freshness
+    assert asked(client.requests[0]) == [question, freshness]
 
 
 def test_the_system_prompt_and_the_tools_are_the_same_bytes_in_every_request_of_every_run(tmp_path):
@@ -126,7 +133,7 @@ def test_the_system_prompt_and_the_tools_are_the_same_bytes_in_every_request_of_
     fixed = [{key: value for key, value in request.items() if key != "messages"}
              for request in (*one.requests, *two.requests)]
     assert all(request == fixed[0] for request in fixed) and len(fixed) == 3  # so the API can serve them from its cache
-    assert SYSTEM_PROMPT.startswith("You answer one question") and PROMPT_VERSION == "ask-1"
+    assert SYSTEM_PROMPT.startswith("You answer one question") and PROMPT_VERSION == "ask-2"
 
 
 def test_the_system_prompt_tells_the_model_to_prefer_a_defined_metric_and_to_say_what_it_cannot_answer():
@@ -140,7 +147,7 @@ def test_the_prompt_the_note_the_answer_schema_and_the_tool_order_are_frozen_wit
     pieces = [SYSTEM_PROMPT, NO_ROWS_NOTE, json.dumps(ANSWER_SCHEMA, sort_keys=True), ",".join(TOOL_ORDER)]
     digest = hashlib.sha256("\n".join(pieces).encode("utf-8")).hexdigest()
 
-    assert (PROMPT_VERSION, digest) == ("ask-1", "417cf5e9383389c6a75665fcde7486ef7f33bcd6eaed126e180424783aa249d6"), (
+    assert (PROMPT_VERSION, digest) == ("ask-2", "2188abb2d4fdcb42bd9f95df05c5a7d133479604733b8089cf158267ab10e67a"), (
         "the text that the model reads changed: give it a new PROMPT_VERSION, which the transcript of every run keeps, "
         "and put the new digest here")
 
@@ -407,9 +414,11 @@ def test_with_no_rows_the_model_is_told_so_in_the_first_message_and_only_then(la
     _, with_note = run(lake, reply(stop_reason="end_turn"), no_rows=True)
     _, without = run(lake, reply(stop_reason="end_turn"))
 
-    assert with_note.requests[0]["messages"][0]["content"] == [
-        {"type": "text", "text": "how is the business doing"}, {"type": "text", "text": NO_ROWS_NOTE}]
-    assert len(without.requests[0]["messages"][0]["content"]) == 1
+    question, note, freshness = asked(with_note.requests[0])
+    assert question == {"type": "text", "text": "how is the business doing"}
+    assert note == {"type": "text", "text": NO_ROWS_NOTE} and freshness["text"].startswith("<data_freshness>")
+    assert [block["text"] for block in asked(without.requests[0])][:1] == ["how is the business doing"]
+    assert len(asked(without.requests[0])) == 2  # the question and the freshness, and no note
     assert "sample_rows is not offered" in NO_ROWS_NOTE and "withheld" in NO_ROWS_NOTE
 
 

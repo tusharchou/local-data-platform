@@ -1,4 +1,5 @@
-"""Ten fixed questions over a lake of thirteen real tables, each of which has to find its table in the top three.
+"""Ten fixed questions over a lake of thirteen real tables, each of which has to find its table in the top three of
+its layer.
 
 The lake is what three of the examples leave behind, with no dbt and no network. ``ldp demo`` writes ``demo.rides``,
 which says nothing about itself. The robot episodes example writes six tables, of which only the two gold tables carry
@@ -10,6 +11,11 @@ The ten questions were written after reading what each table says about itself a
 was changed after. So they share words with the tables, as the questions of someone who knows the lake do. The test
 shows that the ranking puts the right table in the top three. It does not show that every wording finds a table, and
 ``docs/agents.md`` says where the search stops. The weights of ``FIELDS`` were chosen before the questions as well.
+
+The gold tables are listed before the silver and bronze ones, whatever they score, so the top three of the whole
+list can be all gold. The test of the ranking therefore looks at the tables of the layer of the one that the question
+is about, and a second test says that the layers come in order. The question of the ten whose table is silver, the skew
+between the cameras of a frame, is where this costs something, and a test holds it.
 """
 
 import io
@@ -19,6 +25,7 @@ import pytest
 
 pytest.importorskip("duckdb")
 
+from local_data_platform.contracts import layer_rank  # noqa: E402
 from local_data_platform.demo import run_demo  # noqa: E402
 from local_data_platform.mcp_server.discovery import discover_tables  # noqa: E402
 from local_data_platform.search import search_tables  # noqa: E402
@@ -66,7 +73,37 @@ def test_the_lake_has_the_thirteen_tables_of_the_three_examples(tables):
 
 
 @pytest.mark.parametrize("question, expected", QUESTIONS)
-def test_each_fixed_question_finds_its_table_in_the_top_three(tables, question, expected):
-    found = search_tables(tables, question, limit=3)
-    ranked = [(hit.table, round(hit.score, 2)) for hit in found.hits]
-    assert expected in [hit.table for hit in found.hits], f"{question!r} gave {ranked}"
+def test_each_fixed_question_finds_its_table_in_the_top_three_of_its_layer(tables, question, expected):
+    hits = search_tables(tables, question, limit=50).hits
+    ranked = [(hit.table, hit.layer, round(hit.score, 2)) for hit in hits]
+    wanted = next((hit for hit in hits if hit.table == expected), None)
+    assert wanted is not None, f"{question!r} did not match {expected}: {ranked}"
+    of_its_layer = [hit.table for hit in hits if hit.layer == wanted.layer]
+    assert expected in of_its_layer[:3], f"{question!r} gave {ranked}"
+
+
+@pytest.mark.parametrize("question, expected", QUESTIONS)
+def test_the_layers_of_the_hits_come_in_order_whatever_the_question(tables, question, expected):
+    hits = search_tables(tables, question, limit=50).hits
+
+    ranks = [layer_rank(hit.layer) for hit in hits]
+    assert ranks == sorted(ranks), [(hit.table, hit.layer) for hit in hits]
+    for layer in {hit.layer for hit in hits}:  # and inside a layer the best score is first
+        scores = [hit.score for hit in hits if hit.layer == layer]
+        assert scores == sorted(scores, reverse=True)
+
+
+def test_a_silver_table_that_matches_well_comes_after_a_gold_table_that_matches_by_one_word(tables):
+    """This is what putting the gold tables first costs, and the reason that it is the rule: a gold table has an
+    owner and a meaning. ``gold.churn_rate`` is listed third for a question about cameras and frames, because the
+    question has one word that its columns share, and ``robots.silver_frames``, which the question is about, is listed
+    fourth."""
+    hits = search_tables(tables, "skew between the cameras for each frame", limit=50).hits
+    order = [hit.table for hit in hits]
+    by_table = {hit.table: hit for hit in hits}
+
+    assert order.index("gold.churn_rate") < order.index("robots.silver_frames")
+    assert by_table["gold.churn_rate"].score < by_table["robots.silver_frames"].score
+    assert order[:3] == ["robots.gold_episode_stats", "robots.gold_robot_daily", "gold.churn_rate"]
+    cut = search_tables(tables, "skew between the cameras for each frame", limit=3)
+    assert [hit.table for hit in cut.hits] == order[:3] and cut.matches == len(hits)  # the limit cuts after the order

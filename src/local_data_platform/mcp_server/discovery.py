@@ -13,8 +13,11 @@ unavailable instead of being created. Tables in the ``_ldp`` system namespace ar
 unless an allowlist pattern names ``_ldp`` explicitly.
 
 ``layer`` keeps only the tables of one layer, ``bronze``, ``silver`` or ``gold``, so that a server can serve the gold
-layer and nothing else. The layer of a table is the one its config declares in ``metadata.docs.layer``, else the
-``ldp.layer`` of the Iceberg table, else its namespace when that is called after a layer.
+layer and nothing else. ``layers`` keeps the tables of several layers, and a table that has no layer, because nothing
+says that it is raw, so that ``ldp ask`` can leave the bronze tables out and still work over a lake that has no layers
+at all. The layer of a table is the one its config declares in ``metadata.docs.layer``, else the ``ldp.layer`` of the
+Iceberg table, else its namespace when that is called after a layer, else the prefix of its name when that is
+``bronze_``, ``silver_`` or ``gold_``.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from typing import Any
 
 from local_data_platform.catalog.provider import catalog_database_file, catalog_namespace, create_catalog
 from local_data_platform.config import Config
-from local_data_platform.contracts import LAYERS, resolve_layer
+from local_data_platform.contracts import LAYERS, layer_rank, resolve_layer
 from local_data_platform.exceptions import ConfigError, LDPError
 from local_data_platform.logger import get_logger
 from local_data_platform.paths import resolve_path
@@ -79,6 +82,8 @@ class ExposedTable:
         pipeline: The identifier of the config that writes the table, which is the config that has it as its target.
             ``None`` for a table that only a catalog spec or the ``source`` of a config named.
         sla: The :class:`~local_data_platform.monitoring.sla.Sla` of that config, or ``None`` when it has none.
+        config: The file of that config, or ``None`` when no config writes the table. ``source`` is the first file that
+            named the table, which can be a config that only reads it.
     """
 
     identifier: str
@@ -89,6 +94,7 @@ class ExposedTable:
     layer: str | None = None
     pipeline: str | None = None
     sla: Any = field(default=None, repr=False)
+    config: str | None = None
 
     def load(self) -> Any:
         """Load the pyiceberg table from its catalog (fresh metadata every call)."""
@@ -104,12 +110,14 @@ class Discovery:
         unavailable: Allowed tables that cannot be served, each ``{"table", "reason", "source"}``.
         catalogs: Every catalog that was opened.
         layer: The layer that the tables were limited to, or ``None`` for every layer.
+        layers: The layers that the tables were limited to, gold first, with the tables that have no layer, or ``None``.
     """
 
     tables: list[ExposedTable] = field(default_factory=list)
     unavailable: list[dict[str, str]] = field(default_factory=list)
     catalogs: list[CatalogHandle] = field(default_factory=list)
     layer: str | None = None
+    layers: tuple[str, ...] | None = None
 
     def warehouses(self) -> list[Path]:
         """The distinct local warehouse folders, in discovery order."""
@@ -263,18 +271,33 @@ def _wanted_layer(layer: str) -> str:
     return wanted
 
 
+def _wanted_layers(layers: str | Iterable[str]) -> tuple[str, ...]:
+    """The layers of a comma-separated text or of a list of names, each one checked, without repeats, gold first.
+
+    They come in the order of :func:`~local_data_platform.contracts.layer_rank` whatever order they were named in, so
+    that the same layers always give the same words to a model, and the same context pack.
+    """
+    names = layers.split(",") if isinstance(layers, str) else [part for item in layers for part in str(item).split(",")]
+    wanted = tuple(sorted(dict.fromkeys(_wanted_layer(name) for name in names if str(name).strip()), key=layer_rank))
+    if not wanted:
+        raise ConfigError(f"the layers have to name at least one of {list(LAYERS)}, got {layers!r}")
+    return wanted
+
+
 def layer_of(exposed: ExposedTable) -> str | None:
-    """The layer of a table that was found: its config's, else the table's own ``ldp.layer``, else its namespace."""
+    """The layer of a table that was found: its config's, else the table's own ``ldp.layer``, else its namespace, else
+    the prefix of its name."""
     try:
         properties = exposed.load().properties
     except Exception as error:  # noqa: BLE001 - a table that cannot be read has no property to say anything
         logger.debug("Could not read the properties of %s: %s", exposed.identifier, error)
         properties = {}
-    return resolve_layer(exposed.layer, properties, ".".join(exposed.namespace))
+    return resolve_layer(exposed.layer, properties, ".".join(exposed.namespace), exposed.name)
 
 
 def discover_tables(configs: Iterable[str | os.PathLike] = (), catalogs: Iterable[str | os.PathLike] = (), *,
-                    allow: str | Iterable[str] | None = None, layer: str | None = None) -> Discovery:
+                    allow: str | Iterable[str] | None = None, layer: str | None = None,
+                    layers: str | Iterable[str] | None = None) -> Discovery:
     """Find the tables to serve.
 
     Args:
@@ -283,6 +306,9 @@ def discover_tables(configs: Iterable[str | os.PathLike] = (), catalogs: Iterabl
         allow: The table allowlist (see :func:`is_allowed`); ``None`` serves every table.
         layer: ``bronze``, ``silver`` or ``gold`` to keep only the tables of that layer, see :func:`layer_of`. The
             tables that could not be served are listed whatever their layer.
+        layers: Some of ``bronze``, ``silver`` and ``gold``, as a list or as one comma-separated text, to keep the
+            tables of those layers and the tables that have no layer. A table of a layer that is not named is left
+            out. Not with ``layer``.
 
     Returns:
         A :class:`Discovery`. An identifier found twice (in two catalogs) is served from the
@@ -290,16 +316,21 @@ def discover_tables(configs: Iterable[str | os.PathLike] = (), catalogs: Iterabl
 
     Raises:
         ConfigError: If a path does not exist, an explicitly named config file is invalid,
-            a catalog spec file is not a JSON object, or ``layer`` is not a layer.
+            a catalog spec file is not a JSON object, or ``layer`` or one of ``layers`` is not a layer.
+        ValueError: If both ``layer`` and ``layers`` are given.
     """
+    if layer is not None and layers is not None:
+        raise ValueError("give layer or layers, and not both")
     patterns = parse_allowlist(allow)
     wanted = _wanted_layer(layer) if layer is not None else None
+    several = _wanted_layers(layers) if layers is not None else None
     opened = Catalogs()
     found: dict[str, ExposedTable] = {}
     unavailable: list[dict[str, str]] = []
 
     def offer(identifier: str, namespace: tuple[str, ...], name: str, handle: CatalogHandle, source: str,
-              declared: str | None = None, pipeline: str | None = None, sla: Any = None) -> None:
+              declared: str | None = None, pipeline: str | None = None, sla: Any = None,
+              config_file: str | None = None) -> None:
         if not is_allowed(identifier, patterns):
             logger.debug("Table %s from %s is not on the allowlist", identifier, source)
             return
@@ -312,9 +343,10 @@ def discover_tables(configs: Iterable[str | os.PathLike] = (), catalogs: Iterabl
             if declared and existing.layer is None:
                 existing.layer = declared
             if existing.pipeline is None:  # the writer, when it was found after a config that only reads the table
-                existing.pipeline, existing.sla = pipeline, sla
+                existing.pipeline, existing.sla, existing.config = pipeline, sla, config_file
             return
-        found[identifier] = ExposedTable(identifier, namespace, name, handle, source, declared, pipeline, sla)
+        found[identifier] = ExposedTable(identifier, namespace, name, handle, source, declared, pipeline, sla,
+                                         config_file)
 
     for path in configs:
         explicit = resolve_path(path).is_file()
@@ -350,7 +382,8 @@ def discover_tables(configs: Iterable[str | os.PathLike] = (), catalogs: Iterabl
                     continue
                 writer = section == "target"  # an SLA is about the table that a config writes, not one it reads
                 offer(identifier, namespace, str(name), handle, str(file), declared,
-                      config.identifier if writer else None, config.sla if writer else None)
+                      config.identifier if writer else None, config.sla if writer else None,
+                      str(file) if writer else None)
 
     for path in catalogs:
         file = resolve_path(path)
@@ -377,8 +410,12 @@ def discover_tables(configs: Iterable[str | os.PathLike] = (), catalogs: Iterabl
         for identifier in [name for name, table in found.items() if layer_of(table) != wanted]:
             logger.debug("Table %s is not in the %s layer", identifier, wanted)
             del found[identifier]
+    if several is not None:
+        for identifier in [name for name, table in found.items() if layer_of(table) not in (None, *several)]:
+            logger.debug("Table %s is not in the %s layers", identifier, "/".join(several))
+            del found[identifier]
     discovery = Discovery(tables=list(found.values()), unavailable=unavailable, catalogs=list(opened.handles.values()),
-                          layer=wanted)
+                          layer=wanted, layers=several)
     logger.info("Discovered %d tables (%d unavailable) in %d catalogs", len(discovery.tables),
                 len(discovery.unavailable), len(discovery.catalogs))
     return discovery

@@ -2,10 +2,10 @@
 
 ::
 
-    ldp ask [--config DIR_OR_FILE ...] [--catalog SPEC.json ...] [--allow TABLES] [--layer LAYER]
+    ldp ask [--config DIR_OR_FILE ...] [--catalog SPEC.json ...] [--allow TABLES] [--layer LAYER | --layers LAYERS]
             [--max-rows N] [--timeout SECONDS] [--audit PATH] [--no-iceberg-audit] [--no-native] [--install-extensions]
-            [--model MODEL] [--effort LEVEL] [--max-attempts N] [--max-steps N] [--no-rows] [--live] [--json]
-            [--record FILE | --replay FILE] QUESTION [QUESTION ...]
+            [--model MODEL] [--effort LEVEL] [--max-attempts N] [--max-steps N] [--context-tokens N] [--no-rows]
+            [--live] [--json] [--record FILE | --replay FILE] QUESTION [QUESTION ...]
 
 :func:`add_cli` registers the command on the ``ldp`` parser. It takes the options of ``ldp mcp`` that say which tables
 to read and how, and adds the ones of the model and of the loop. The command needs the ``llm`` extra and credentials,
@@ -22,11 +22,22 @@ from typing import Any
 
 from local_data_platform.exceptions import ConfigError
 
-from .loop import DEFAULT_EFFORT, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_STEPS, DEFAULT_MODEL, EFFORTS
+from .context import DEFAULT_CONTEXT_TOKENS
+from .loop import DEFAULT_EFFORT, DEFAULT_LAYERS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_STEPS, DEFAULT_MODEL, EFFORTS
 from .result import ANSWERED, CANNOT_ANSWER, AskResult
 
 COMMAND = "ask"
 SQL_INDENT = "  "
+
+
+def _non_negative_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a whole number, got {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"expected a number of at least 0, got {value}")
+    return value
 
 
 def add_cli(subparsers: Any, parents: Sequence[argparse.ArgumentParser] = ()) -> argparse.ArgumentParser:
@@ -74,6 +85,17 @@ def add_cli(subparsers: Any, parents: Sequence[argparse.ArgumentParser] = ()) ->
                         help=f"stop after this many queries that failed (default {DEFAULT_MAX_ATTEMPTS})")
     parser.add_argument("--max-steps", type=_positive_int, default=DEFAULT_MAX_STEPS, metavar="N",
                         help=f"stop after this many turns of the model (default {DEFAULT_MAX_STEPS})")
+    parser.add_argument("--layers", metavar="LAYERS", default=None,
+                        help=f"the layers of the tables to use, comma-separated, from bronze, silver and gold "
+                             f"(default {','.join(DEFAULT_LAYERS)}). A table of a layer that is not named is left out, "
+                             f"so the bronze tables are used only when they are named, and a table that has no layer "
+                             f"is kept, because nothing says that it is raw. --layer keeps only the tables of one "
+                             f"layer, and is not given with --layers")
+    parser.add_argument("--context-tokens", type=_non_negative_int, default=DEFAULT_CONTEXT_TOKENS, metavar="N",
+                        help=f"the most tokens, estimated, of the description of the tables that goes to the model "
+                             f"before the question (default {DEFAULT_CONTEXT_TOKENS}). It lists the gold tables first "
+                             f"and leaves out the ones at the bottom that do not fit, and the model finds those with "
+                             f"its tools. 0 sends none")
     parser.add_argument("--no-rows", action="store_true",
                         help="send no cell value to the model: sample_rows is off, a query tells it only how many "
                              "rows there are and the type of each column, and an error that can quote a value is left "
@@ -171,6 +193,11 @@ def render(result: AskResult, replayed: str | None = None) -> str:
         for item in result.reads:
             snapshot = f" (snapshot {item.snapshot_id})" if item.snapshot_id is not None else ""
             lines.append(f"{SQL_INDENT}{item.table}: {item.source}{snapshot}")
+    left_out = (result.context or {}).get("omitted") or []
+    if left_out:
+        lines += ["", f"The context left out {_plural(len(left_out), 'table')} that did not fit in "
+                      f"{result.context['max_tokens']} tokens (--context-tokens), which the model can still find with "
+                      f"its tools."]
     usage = result.usage
     cost = (f"{_plural(usage.turns, 'turn')}, {_plural(result.failed_attempts, 'failed query', 'failed queries')}, "
             f"{usage.input_tokens} tokens in, {usage.output_tokens} out, {usage.cache_read_input_tokens} read from "
@@ -204,6 +231,8 @@ def run_command(args: argparse.Namespace) -> int:
 
     if not args.config and not args.catalog:
         raise ConfigError("ask needs at least one --config or --catalog")
+    if args.layer and args.layers:
+        raise ConfigError("give --layer or --layers, and not both")
     question = " ".join(args.question).strip()
     if args.replay:
         client: Any = ReplayClient.from_file(args.replay)
@@ -212,8 +241,9 @@ def run_command(args: argparse.Namespace) -> int:
         if args.record:
             client = RecordingClient(client, args.record, model=args.model, prompt_version=PROMPT_VERSION)
     result = ask(question, configs=args.config, catalogs=args.catalog, allow=args.allow, layer=args.layer,
-                 client=client, model=args.model, effort=args.effort, max_attempts=args.max_attempts,
-                 max_steps=args.max_steps, no_rows=args.no_rows, live=args.live, max_rows=args.max_rows,
+                 layers=args.layers, client=client, model=args.model, effort=args.effort,
+                 max_attempts=args.max_attempts, max_steps=args.max_steps, context_tokens=args.context_tokens,
+                 no_rows=args.no_rows, live=args.live, max_rows=args.max_rows,
                  timeout_s=args.timeout, audit_path=args.audit, iceberg_audit=not args.no_iceberg_audit,
                  native=False if args.no_native else None, install_extensions=args.install_extensions)
     if args.json:

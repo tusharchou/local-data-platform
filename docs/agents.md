@@ -88,7 +88,7 @@ ldp mcp --config DIR_OR_FILE [--config ...] [--catalog SPEC.json ...]
 | `--config` | A dataset config, or a folder of `*.json` configs. The folder is not searched recursively, and JSON files that are not configs are skipped. Every `ICEBERG` source or target becomes a table. Repeatable. |
 | `--catalog` | A catalog spec file, either a `target.catalog`-style object or `{"catalog": {...}}`. Every table in the catalog's top-level namespaces is served. Repeatable. |
 | `--allow` | A comma-separated allowlist of identifiers or `fnmatch` patterns, such as `sales.orders,sales.*`. A pattern without a dot also matches the bare table name. By default every table found is served, except the `_ldp` system tables, which need a pattern that starts with `_ldp`. |
-| `--layer` | Serve only the tables of one layer, `bronze`, `silver` or `gold`, so that an agent sees the tables that have an owner and a meaning and nothing upstream of them. The layer of a table is the one its config declares in `metadata.docs`, else the `ldp.layer` of the Iceberg table, else its namespace when that is called `bronze`, `silver` or `gold`. A table of another layer is not served by any tool, and SQL cannot read it. |
+| `--layer` | Serve only the tables of one layer, `bronze`, `silver` or `gold`, so that an agent sees the tables that have an owner and a meaning and nothing upstream of them. The layer of a table is the one its config declares in `metadata.docs`, else the `ldp.layer` of the Iceberg table, else its namespace when that is called `bronze`, `silver` or `gold`, else the start of its name when that is `bronze_`, `silver_` or `gold_`. A table of another layer, and a table that has no layer, is not served by any tool, and SQL cannot read it. From Python, `LakeTools.from_sources(..., layers="gold,silver")` takes several layers, and serves their tables and the tables that have no layer, because nothing says that those are raw. `ldp ask --layers` uses it, and `ldp mcp` has no such option. |
 | `--max-rows` | The row cap for every result. The default is 500. A tool's own `max_rows` or `n` is clamped to it. |
 | `--timeout` | Interrupt a query after this many seconds. The view refresh that runs before it stops loading tables after the same time (see [Known limits](#known-limits)). The default is 30. |
 | `--audit` | The JSONL audit file. The default is `<first local warehouse>/.ldp/audit/mcp_audit.jsonl`. |
@@ -112,7 +112,7 @@ back with `isError: true` and `{"error": {"type", "message"}}`. A query that Duc
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_tables` | none | Each table's `table` identifier, `layer`, `description`, `owner` and `grain` (each `null` when the table does not say), `sql_name` (for example `"demo"."rides"`), `aliases` (its bare name when that is unique), `access` (`native` or `arrow`), `row_count`, `last_updated` and `source`. Also returns the `unavailable` tables and the `limits`. |
-| `search_catalog` | `query`, optional `limit` (default 5, at most 50) | The tables that match some words, best first. Each has its `rank`, `table`, `score`, `layer`, `owner`, `grain` and `description` (each `null` when the table does not say), `matched` (for each of `table`, `description`, `grain`, `owner` and `layer`, the words that matched), `columns` (the columns that matched, with their type and description) and `sql_name`. Also `terms` (the words that were looked for), `searched` and `matches` (how many tables were searched and how many matched) and the `unavailable` tables. See [Finding a table](#finding-a-table). |
+| `search_catalog` | `query`, optional `limit` (default 5, at most 50) | The tables that match some words, the gold ones first. Each has its `rank`, `table`, `score`, `layer`, `owner`, `grain` and `description` (each `null` when the table does not say), `matched` (for each of `table`, `description`, `grain`, `owner` and `layer`, the words that matched), `columns` (the columns that matched, with their type and description) and `sql_name`. Also `terms` (the words that were looked for), `searched` and `matches` (how many tables were searched and how many matched) and the `unavailable` tables. See [Finding a table](#finding-a-table). |
 | `describe_table` | `table` | The `contract` of the table (see below), the schema, partition spec, sort order, `row_count` (from snapshot metadata), the 10 most recent snapshots, table properties (keys that look secret are redacted), `location` and `metadata_location`. Also `freshness` (the last commit time and its age in seconds, plus the last run's time and status), `sla` (the SLA verdict, see below), `latest_run` and `quality` from `_ldp`. |
 | `query` | `sql`, optional `max_rows` | `columns` (name and Arrow type), `rows` (lists in column order), `row_count`, `truncated`, `max_rows`, `duration_ms` and `stale_tables` (tables the refresh didn't reach in time or couldn't load). The default is 100 rows. |
 | `sample_rows` | `table`, optional `n` (default 10) | The first `n` rows in scan order, in the same shape as `query`. |
@@ -139,9 +139,9 @@ client. The design is in [the v0.1.4 contract](design/v0_1_4.md).
 ### Finding a table
 
 A lake can hold more tables than an agent should read one by one. `search_catalog` takes some words, or a whole
-question, and returns the tables that say the most about them, best first. It reads table metadata and no row. On the
-restaurant example, after `make demo-insights`, an agent that asks for `churn each month` gets this back, here with a
-`limit` of 1.
+question, and returns the tables that say the most about them, the gold ones first. It reads table metadata and no row.
+On the restaurant example, after `make demo-insights`, an agent that asks for `churn each month` gets this back, here
+with a `limit` of 1.
 
 ```json
 {
@@ -218,6 +218,13 @@ restaurant example, after `make demo-insights`, an agent that asks for `churn ea
   field. The weight is 4 for the table, 2 for the description and for the column names, and 1 for the grain, the owner, the
   layer and the column descriptions. The weights are a choice and not a measurement. A rare word counts for more than a
   common one, and a long text does not win for being long.
+- The layer comes before the score. Every gold table that matches is listed before a silver one, a silver one before a
+  bronze one, and a table that has no layer last, and the score orders the tables of one layer, with the identifier
+  settling a tie. A gold table that matches by one word is therefore listed before a bronze table that matches by many,
+  which is a choice, because a gold table has an owner and a meaning, and `score` and `matched` say why each table came
+  up. `limit` cuts the list after that order, and `matches` still counts every table that matched. A table gets its
+  layer from its config, then its own `ldp.layer`, then its namespace, then the start of its name, the same order that
+  `--layer` uses.
 - A text is cut at every character that is not a letter or a digit and at the humps of camelCase, and case and accents
   are ignored. The words that say nothing, such as `the`, `for` and `each`, are dropped, and each word loses its ending,
   so `customers`, `monthly` and `ordering` meet `customer`, `month` and `order`. `terms` shows the words of the query that
@@ -521,6 +528,16 @@ The guard, the sandbox, the allowlist, the row cap, the timeout and the audit ar
 switched off or loosened. Its records start with `ask.`, and the run that `ldp` makes of the answer starts with
 `ask.rerun.`. See [Ask a question](https://github.com/tusharchou/local-data-platform#ask-a-question) for what the model
 is sent and what `--no-rows` keeps back.
+
+`ldp ask` does not serve every table. It serves the tables of the gold and silver layers and the tables that have no
+layer, with `LakeTools.from_sources(..., layers="gold,silver")`, so a bronze table is read only when `--layers` names
+it. It also puts a context pack at the start of the first message, one line of JSON for each table that it serves, the
+gold ones first, with what the table says about itself, its columns, the metrics over it, the tables it can be joined
+to and the latest quality verdict. The model starts from the tables that have an owner and a meaning, and it has
+`search_catalog` and `list_tables` for a table that did not fit in `--context-tokens`. The pack is built by
+`local_data_platform.ask.context.build_pack`, and `table_context()` of the same module gives the block of one table.
+`LakeTools.metric_definitions()` gives the definitions of the metrics whose table is served, which is where the pack
+reads the metrics from.
 
 Two things in `LakeTools` are there for it, and `ldp mcp` sets neither. `LakeTools(..., live=True)` makes `query_metric`
 read the tables as they are now, where it reads the current release otherwise, so that `ldp ask --live` has the metric
