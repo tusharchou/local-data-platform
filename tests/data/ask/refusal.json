@@ -1,0 +1,30 @@
+{
+  "format": "ldp-ask-cassette/1",
+  "model": "claude-opus-5-5",
+  "prompt_version": "ask-1",
+  "note": "Written by hand in the shape that the Messages API documents, to be replayed by the tests of ldp ask. No model produced this file, and nothing in it was recorded from the API.",
+  "question": "Which city has the most churn?",
+  "responses": [
+    {
+      "id": "msg_hand_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-opus-5-5",
+      "content": [],
+      "stop_reason": "refusal",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 2100,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 1900,
+        "cache_read_input_tokens": 0
+      },
+      "stop_details": {
+        "type": "refusal",
+        "category": "cyber",
+        "explanation": "The request was declined.",
+        "recommended_model": null
+      }
+    }
+  ]
+}

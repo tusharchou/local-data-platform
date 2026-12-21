@@ -306,6 +306,13 @@ smoke:
 	cd "$$tmp"; \
 	"$$tmp/venv/bin/ldp" --version; \
 	"$$tmp/venv/bin/ldp" demo --workdir "$$tmp/demo"; \
+	echo "--> ldp ask without the llm extra must say how to install it and exit with 1"; \
+	status=0; "$$tmp/venv/bin/ldp" ask --config "$$tmp/demo" "anything" >"$$tmp/ask.out" 2>&1 || status=$$?; \
+	if [ "$$status" != 1 ]; then \
+		echo "ldp ask exited with $$status without the anthropic package, and not with 1" >&2; \
+		cat "$$tmp/ask.out" >&2; exit 1; \
+	fi; \
+	grep -F 'pip install "local-data-platform[llm]"' "$$tmp/ask.out" >/dev/null || { cat "$$tmp/ask.out" >&2; exit 1; }; \
 	echo "--> Smoke test passed."
 
 # ------------------------------------------------------------------------------

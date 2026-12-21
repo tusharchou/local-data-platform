@@ -253,6 +253,17 @@ class LakeTools:
         tool_prefix: Put in front of the tool name of every audit record, so that the records of a client that is not an
             agent can be told apart, such as ``"dashboard."``, which ``ldp dashboard`` uses. A call is still answered
             under its own name, and only the audit record has the prefix.
+        live: Make ``query_metric`` read the tables as they are now, in place of the current release. ``query`` and
+            the other tools read what the sandbox holds, and a caller that wants the same for them leaves the tables
+            alone, as ``ldp ask --live`` does, where one that wants a release puts the tables at it with
+            :meth:`~local_data_platform.mcp_server.sandbox.DuckDBSandbox.read_as_of`.
+
+    Attributes:
+        release_pins: For a caller that holds the tables at a release, the release and the snapshot of each table, by
+            identifier, as ``(release, snapshot_id)``. ``query_metric`` reads them in place of the newest release, so
+            a release that is cut while the caller works does not move the metric to other rows than its queries read,
+            and does not drop the view that they read. Empty by default, where each call reads the newest release,
+            which is what a server that stays up wants.
 
     Raises:
         ValueError: If ``max_rows`` or ``timeout_s`` is not positive, or ``tool_prefix`` is not text.
@@ -261,7 +272,7 @@ class LakeTools:
     def __init__(self, discovery: Discovery, *, max_rows: int = DEFAULT_MAX_ROWS, timeout_s: float = DEFAULT_TIMEOUT_S,
                  audit: AuditLog | None = None, native: bool | None = None, install_extensions: bool = False,
                  memory_limit: str | None = None, threads: int | None = None,
-                 metrics_paths: Iterable[str | os.PathLike] = (), tool_prefix: str = ""):
+                 metrics_paths: Iterable[str | os.PathLike] = (), tool_prefix: str = "", live: bool = False):
         if isinstance(max_rows, bool) or not isinstance(max_rows, int) or max_rows < 1:
             raise ValueError(f"max_rows must be a whole number of at least 1, got {max_rows!r}")
         if not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
@@ -272,6 +283,8 @@ class LakeTools:
         self.max_rows = max_rows
         self.timeout_s = float(timeout_s)
         self.tool_prefix = tool_prefix
+        self.live = bool(live)
+        self.release_pins: dict[str, tuple[Any, int | None]] = {}
         self.metrics_paths = list(metrics_paths)
         self.audit = audit if audit is not None else AuditLog(None)
         self.sandbox = DuckDBSandbox(discovery.tables, native=native, install_extensions=install_extensions,
@@ -324,6 +337,8 @@ class LakeTools:
         """The ten tools with argument schemas that reflect this server's limits."""
         names_arg = {"type": "array", "items": {"type": "string"}}
         table_arg = {"type": "string", "description": "A table identifier from list_tables, e.g. 'demo.rides'."}
+        reads = ("as they are now, and the result says so" if self.live
+                 else "as the current release holds them, and the result says which release")
         return [
             ToolSpec("list_tables", "List tables",
                      "List every table this server exposes, with what it means (description), who owns it (owner), its "
@@ -409,7 +424,7 @@ class LakeTools:
                      f"dimensions and a grain of time, for some filters and a range of days. The server writes the SQL "
                      f"from the definitions, so the numbers are the ones every report shows, and it binds every value "
                      f"you give, so a filter can never be SQL. A ratio is a sum over a sum. The gold tables are read "
-                     f"as the current release holds them, and the result says which release. At most {self.max_rows} "
+                     f"{reads}. At most {self.max_rows} "
                      f"rows are returned and the query is stopped after {self.timeout_s:g} seconds.",
                      {"type": "object", "properties": {
                          "metrics": {**names_arg, "minItems": 1, "description": "The metrics to compute, such as "
@@ -746,9 +761,17 @@ class LakeTools:
                 "problems": problems, "note": note}
 
     def _release_of(self, exposed: ExposedTable) -> tuple[Any, int | None]:
-        """The current release of the namespace of a table and the snapshot it names for the table."""
+        """The current release of the namespace of a table and the snapshot it names for the table.
+
+        There is none when the tools were made with ``live``, so the table is read as it is now. A caller that holds the
+        tables at a release has set :attr:`release_pins`, and then it is the release that the caller holds.
+        """
         from local_data_platform.gold.release import ReleaseScope, releases_in, snapshot_for
 
+        if self.live:
+            return None, None
+        if exposed.identifier in self.release_pins:
+            return self.release_pins[exposed.identifier]
         warehouse = exposed.catalog.warehouse
         known = releases_in(ReleaseScope(warehouse, ".".join(exposed.namespace))) if warehouse is not None else []
         if not known:
@@ -789,7 +812,7 @@ class LakeTools:
         return {**payload, "metrics": [item.name for item in selected], "table": exposed.identifier,
                 "semantic_model": model.name, "grain": compiled.grain, "sql": compiled.sql,
                 "parameters": jsonable(list(compiled.parameters)), "release": held.name if held is not None else None,
-                "source": describe_source(release, snapshot is not None, exposed.identifier),
+                "source": describe_source(release, snapshot is not None, exposed.identifier, self.live),
                 "stale_tables": stale}
 
     def get_dataset(self, name: str) -> dict[str, Any]:

@@ -429,6 +429,17 @@ def test_the_run_names_only_the_tables_that_a_query_reads(lake):
     assert rows(both, "joined") == [{"n": 3 + 2}]  # Pune has three orders and one customer, Delhi two and one
 
 
+def test_a_query_that_writes_a_table_in_capitals_is_listed_as_reading_it_as_duckdb_reads_the_name(lake):
+    cut(lake)
+
+    capitals = run_queries(report_of(lake, **one("SELECT count(*) AS n FROM GOLD.GOLD_SALES")), None)
+    as_written = run_queries(report_of(lake, **one("SELECT count(*) AS n FROM gold.gold_sales")), None)
+
+    assert capitals.ok and capitals.problems == [] and rows(capitals, "q") == [{"n": 5}]
+    assert capitals.queries["q"].tables == ("gold.gold_sales",) == as_written.queries["q"].tables
+    assert list(capitals.reads) == ["gold.gold_sales"] == list(as_written.reads)
+
+
 def test_a_report_reads_only_the_tables_that_it_may_and_the_others_do_not_exist_for_it(lake):
     gold_table(lake / "config", "silver_extra").put(pa.table({"id": [1]}))
     write(lake / "config" / "silver_extra.json", gold_config("silver_extra"))
@@ -1203,6 +1214,159 @@ def test_the_sandbox_says_none_when_duckdb_cannot_serialize_a_query(found):
             assert sandbox.tables_in("SELECT * FROM gold_sales") == []
         finally:
             sandbox._con = real
+
+
+def test_the_sandbox_reads_a_table_in_any_case_and_as_a_pinned_view_as_duckdb_does(lake):
+    add_customers(lake)
+    first = gold_table(lake / "config").table().current_snapshot().snapshot_id
+    discovery = discover_tables([lake / "config"])
+    try:
+        with DuckDBSandbox(discovery.tables) as sandbox:
+            for sql in ("SELECT * FROM GOLD.GOLD_SALES", 'SELECT * FROM "Gold"."Gold_Sales"',
+                        "SELECT * FROM Gold_Sales", "SELECT * FROM main.GOLD_SALES"):
+                assert sandbox.tables_in(sql) == ["gold.gold_sales"], sql
+            assert sandbox.tables_in("SELECT * FROM GOLD.GOLD_SALES s JOIN gold_CUSTOMERS c USING (city)") == [
+                "gold.gold_customers", "gold.gold_sales"]
+            assert sandbox.tables_in("SELECT * FROM GOLD.OTHER") == []
+            pinned = sandbox.pin("gold.gold_sales", first)
+            assert pinned == f'"__ldp_pinned"."gold.gold_sales@{first}"'
+            assert sandbox.tables_in(f"SELECT * FROM {pinned}") == ["gold.gold_sales"]
+            assert sandbox.tables_in(f'SELECT * FROM "__LDP_PINNED"."GOLD.GOLD_SALES@{first}"') == ["gold.gold_sales"]
+            assert sandbox.tables_in('SELECT * FROM "__ldp_pinned"."gold.nope@5"') == []
+            assert sandbox.tables_in('SELECT * FROM "__ldp_pinned"."gold_sales"') == []
+    finally:
+        discovery.close()
+
+
+@pytest.mark.parametrize("sql, needed", [
+    ("SELECT 1", False),
+    ("SELECT 'Pune' AS city, 99999.00 AS revenue", False),
+    ("SELECT * FROM range(3)", False),
+    ("SELECT table_name FROM information_schema.tables", False),
+    ("SELECT table_name FROM duckdb_tables()", False),
+    ("WITH gold_sales AS (SELECT 'Pune' AS city) SELECT * FROM gold_sales", False),
+    ("WITH gold_sales AS (SELECT 1 AS n), more AS (SELECT * FROM gold_sales) SELECT * FROM more", False),
+    ("SELECT * FROM (SELECT 1 AS n) AS gold_sales", False),
+    ("SELECT count(*) FROM gold.gold_sales", True),
+    ("SELECT count(*) FROM GOLD.GOLD_SALES", True),
+    ("SELECT count(*) FROM gold_sales", True),
+    ("WITH gold_sales AS (SELECT * FROM gold_sales) SELECT * FROM gold_sales", True),
+    ("SELECT 1 WHERE EXISTS (SELECT 1 FROM gold_sales)", True),
+    ("SELECT 99999 AS revenue FROM gold_sales LIMIT 1", True),
+    ("SELECT * FROM read_parquet('somewhere.parquet')", True),
+    ("SELECT * FROM iceberg_scan('somewhere/metadata.json')", True),
+    ("SELECT * FROM does_not_exist", True),
+], ids=["one", "constants", "range", "information_schema", "duckdb_tables", "cte of constants",
+        "cte after a cte of constants", "alias of a subquery", "table", "table in capitals", "bare name",
+        "cte that reads the table it is named for", "table in a subquery", "constant beside a table", "file function",
+        "iceberg_scan", "name that is nothing"])
+def test_the_sandbox_says_whether_a_query_needs_any_table_of_it_by_planning_it_in_an_empty_database(
+        found, sql, needed):
+    with DuckDBSandbox(found.tables) as sandbox:
+        assert sandbox.needs_tables(sql) is needed
+
+
+def test_a_query_is_planned_and_never_run_to_say_whether_it_needs_a_table_and_the_guard_still_applies(
+        found, monkeypatch):
+    with DuckDBSandbox(found.tables) as sandbox:
+        assert sandbox.needs_tables("SELECT error('this runs only when the query is run')") is False
+        with pytest.raises(QueryFailed, match="this runs only"):
+            scalar(sandbox, "SELECT error('this runs only when the query is run')")
+        for refused in ("DROP TABLE gold_sales", "SELECT 1; SELECT 2", "", "COPY gold_sales TO 'x.csv'"):
+            with pytest.raises(QueryRejected):
+                sandbox.needs_tables(refused)
+        assert scalar(sandbox, "SELECT count(*) AS n FROM gold_sales") == [{"n": 5}]
+
+
+def test_the_empty_database_that_plans_a_query_is_locked_down_and_closed(found, monkeypatch):
+    import duckdb
+
+    made = []
+    real = duckdb.connect
+
+    class Watched:
+        def __init__(self, inner):
+            self.inner, self.closed = inner, False
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def close(self):
+            self.closed = True
+            self.inner.close()
+
+    def connect(database, *args, **kwargs):
+        connection = Watched(real(database, *args, **kwargs))
+        made.append((database, kwargs.get("config"), connection))
+        return connection
+
+    with DuckDBSandbox(found.tables) as sandbox:
+        monkeypatch.setattr(duckdb, "connect", connect)
+        assert sandbox.needs_tables("SELECT * FROM gold_sales") is True
+        assert sandbox.needs_tables("SELECT 1") is False
+        monkeypatch.setattr(duckdb, "connect", real)
+
+    assert [database for database, _, _ in made] == [":memory:", ":memory:"]
+    for _, config, connection in made:
+        assert config["enable_external_access"] is False and config["threads"] == 1
+        assert config["autoinstall_known_extensions"] is False and config["autoload_known_extensions"] is False
+        assert config["allow_community_extensions"] is False and config["python_enable_replacements"] is False
+        assert connection.closed
+
+
+def test_a_sandbox_that_is_closed_refuses_to_plan_a_query_and_to_let_a_table_go(found):
+    sandbox = DuckDBSandbox(found.tables)
+    sandbox.close()
+
+    with pytest.raises(RuntimeError, match="is closed"):
+        sandbox.needs_tables("SELECT 1")
+    with pytest.raises(RuntimeError, match="is closed"):
+        sandbox.unhold("gold.gold_sales")
+
+
+def test_a_file_that_exists_is_out_of_reach_when_a_query_is_planned_so_a_query_that_reads_one_needs_the_lake(
+        found, tmp_path):
+    rows = tmp_path / "rows.csv"
+    rows.write_text("a,b\n1,2\n")
+    with DuckDBSandbox(found.tables) as sandbox:
+        assert sandbox.needs_tables(f"SELECT * FROM read_csv('{rows}')") is True
+        assert sandbox.needs_tables("SELECT * FROM glob('/*')") is True
+        # the same planner has no cost for a query that would take long to run
+        assert sandbox.needs_tables("SELECT sum(range) FROM range(3000000000000)") is False
+
+
+def test_the_fold_of_a_name_is_the_lower_case_of_ascii_that_duckdb_compares_names_by():
+    from local_data_platform.mcp_server.sandbox import _fold
+
+    assert _fold("ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "abcdefghijklmnopqrstuvwxyz"
+    assert _fold("Gold.Sales_9") == "gold.sales_9"
+    assert _fold("Gold.\u00c4pfel.\u0130") == "gold.\u00c4pfel.\u0130"  # a letter that is not of ASCII is left as it is
+
+
+def test_a_table_that_read_as_of_holds_follows_the_latest_snapshot_again_when_it_is_let_go(lake):
+    table = gold_table(lake / "config")
+    first = table.table().current_snapshot().snapshot_id
+    table.put(table_of(ROWS[:2]))
+    second = table.table().current_snapshot().snapshot_id
+    discovery = discover_tables([lake / "config"])
+    try:
+        with DuckDBSandbox(discovery.tables) as sandbox:
+            sandbox.read_as_of("gold.gold_sales", first)
+            assert scalar(sandbox, "SELECT count(*) AS n FROM gold_sales") == [{"n": 5}]
+
+            sandbox.unhold("gold.gold_sales")
+
+            assert sandbox.snapshot_of("gold.gold_sales") == second
+            assert scalar(sandbox, "SELECT count(*) AS n FROM gold_sales") == [{"n": 7}]
+            assert scalar(sandbox, "SELECT count(*) AS n FROM gold.gold_sales") == [{"n": 7}]
+            table.put(table_of(ROWS[:1]))
+            sandbox.unhold("gold.gold_sales")  # not held, so it is left as it is and does not read the new commit
+            assert scalar(sandbox, "SELECT count(*) AS n FROM gold_sales") == [{"n": 7}]
+            assert sandbox.refresh() == [] and scalar(sandbox, "SELECT count(*) AS n FROM gold_sales") == [{"n": 8}]
+            with pytest.raises(KeyError):
+                sandbox.unhold("gold.nope")
+    finally:
+        discovery.close()
 
 
 @pytest.mark.parametrize("native", [None, False], ids=["native", "arrow"])
