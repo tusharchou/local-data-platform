@@ -1286,10 +1286,17 @@ def test_the_empty_database_that_plans_a_query_is_locked_down_and_closed(found, 
 
     class Watched:
         def __init__(self, inner):
-            self.inner, self.closed = inner, False
+            self.inner, self.closed, self.statements, self.access_when_planned = inner, False, [], []
 
         def __getattr__(self, name):
             return getattr(self.inner, name)
+
+        def execute(self, sql, *args, **kwargs):
+            self.statements.append(sql)
+            if sql.startswith("EXPLAIN"):
+                setting = self.inner.execute("SELECT current_setting('enable_external_access')").fetchall()
+                self.access_when_planned.append(setting)
+            return self.inner.execute(sql, *args, **kwargs)
 
         def close(self):
             self.closed = True
@@ -1308,10 +1315,31 @@ def test_the_empty_database_that_plans_a_query_is_locked_down_and_closed(found, 
 
     assert [database for database, _, _ in made] == [":memory:", ":memory:"]
     for _, config, connection in made:
-        assert config["enable_external_access"] is False and config["threads"] == 1
+        assert config["threads"] == 1 and "enable_external_access" not in config
         assert config["autoinstall_known_extensions"] is False and config["autoload_known_extensions"] is False
         assert config["allow_community_extensions"] is False and config["python_enable_replacements"] is False
+        assert connection.statements[0] == "SET enable_external_access = false"
+        assert connection.access_when_planned == [[(False,)]]  # the access is shut when the query is planned
         assert connection.closed
+
+
+def test_the_empty_database_is_opened_so_that_a_build_of_duckdb_that_shuts_the_access_first_cannot_refuse_it(
+        found, monkeypatch):
+    import duckdb
+
+    real = duckdb.connect
+
+    def connect(*args, **kwargs):
+        options = {str(name).lower() for name in kwargs.get("config") or {}}
+        if {"temp_directory", "enable_external_access"} <= options:  # what the Linux builds of CI did on every call
+            raise duckdb.PermissionException(
+                "Permission Error: Modifying the temp_directory has been disabled by configuration")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(duckdb, "connect", connect)
+    with DuckDBSandbox(found.tables) as sandbox:
+        assert sandbox.needs_tables("SELECT * FROM gold_sales") is True
+        assert sandbox.needs_tables("SELECT 1") is False
 
 
 def test_a_sandbox_that_is_closed_refuses_to_plan_a_query_and_to_let_a_table_go(found):

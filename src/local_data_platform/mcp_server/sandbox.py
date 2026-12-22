@@ -551,12 +551,16 @@ class DuckDBSandbox:
         with self._lock:
             self._check_open()
             check_sql(sql, self._con)
-        empty = self._duckdb.connect(":memory:", config={**_CONNECT_CONFIG, "enable_external_access": False,
-                                                         "threads": 1})
+        # The access to files is shut with a SET and not with an option of the connect. Given both that option and
+        # "temp_directory", DuckDB chooses the order that it applies them in, and a build that shuts the access first
+        # refuses "temp_directory". The Linux builds of CI did, so every call of this method failed there.
+        empty = self._duckdb.connect(":memory:", config={**_CONNECT_CONFIG, "threads": 1})
         try:
-            empty.execute(f"EXPLAIN {sql}")
-        except self._duckdb.Error:
-            return True
+            empty.execute("SET enable_external_access = false")
+            try:
+                empty.execute(f"EXPLAIN {sql}")
+            except self._duckdb.Error:
+                return True
         finally:
             empty.close()
         return False
