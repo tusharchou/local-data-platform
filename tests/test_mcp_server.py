@@ -1261,6 +1261,131 @@ def test_the_layer_filter_works_for_the_tables_of_a_catalog_file_too(lake, tmp_p
     assert [table.identifier for table in found.tables] == ["demo.rides"] and found.layer == "gold"
 
 
+def test_layers_keep_the_tables_of_the_layers_that_are_named_and_the_tables_that_have_no_layer(lake):
+    def found(layers):
+        return sorted(table.identifier for table in discover_tables([lake.configs], layers=layers).tables)
+
+    assert found("gold") == ["demo.rides", "demo.secret"]  # nothing says that they are raw, so they are kept
+    _three_layers(lake)
+
+    assert found("gold") == ["demo.secret", "gold.totals"]
+    assert found(["silver"]) == ["demo.rides"]
+    assert found(" Gold , silver ") == ["demo.rides", "demo.secret", "gold.totals"]
+    assert found(["gold,silver"]) == found("gold,silver")  # a name in a list can be a comma separated text too
+    assert found(["silver,gold", "gold"]) == found("gold,silver")
+    for blank in ("gold,", ",gold", "gold,,", ["gold", ""], ["gold", " "], ["gold,"]):
+        assert found(blank) == ["demo.secret", "gold.totals"], blank  # a piece with nothing in it is not a layer
+    assert found("gold,, silver") == found("gold,silver")
+    assert found("bronze") == []  # all three say a layer, and it is not bronze
+    discovery = discover_tables([lake.configs], layers="silver,gold,silver")
+    assert discovery.layers == ("gold", "silver") and discovery.layer is None  # gold first, once each
+    assert discover_tables([lake.configs], layers=["bronze", "silver", "gold"]).layers == ("gold", "silver", "bronze")
+    assert discover_tables([lake.configs], layers="bronze,gold").layers == ("gold", "bronze")
+    assert discover_tables([lake.configs]).layers is None
+
+
+def test_a_table_of_a_layer_that_is_not_named_is_left_out_of_every_tool(lake, tmp_path):
+    _three_layers(lake)
+
+    with LakeTools.from_sources([lake.configs], layers="gold,silver", audit_path=tmp_path / "audit.jsonl",
+                                iceberg_audit=False) as served:
+        assert sorted(served.tables) == ["demo.rides", "demo.secret", "gold.totals"]
+        assert "of the gold and silver layers, and those that have no layer" in served.instructions()
+    with LakeTools.from_sources([lake.configs], layers="silver", audit_path=tmp_path / "audit.jsonl",
+                                iceberg_audit=False) as served:
+        assert sorted(served.tables) == ["demo.rides"]
+        assert _refused(served, "describe_table", table="demo.secret").status == "rejected"
+        assert not served.call("query", {"sql": "SELECT * FROM demo.secret"}).ok
+        assert "of the silver layer, and those that have no layer" in served.instructions()
+        assert served.discovery.layers == ("silver",)
+
+
+def test_the_layer_and_the_layers_are_not_given_together_and_the_layers_have_to_name_one(lake):
+    with pytest.raises(ValueError, match="give layer or layers, and not both"):
+        discover_tables([lake.configs], layer="gold", layers="gold,silver")
+    for wrong in ("", "  ", [], "platinum", "gold,platinum", ["gold", "nope"]):
+        with pytest.raises(ConfigError, match="layer"):
+            discover_tables([lake.configs], layers=wrong)
+
+
+def test_a_table_whose_name_starts_with_a_layer_has_that_layer_when_nothing_else_says_it(lake, tmp_path):
+    relative = {"identifier": "demo", "warehouse_path": "../warehouse"}
+    for name in ("gold_extra", "silver_extra", "goldfish"):
+        Iceberg(name, {"identifier": "demo", "warehouse_path": str(lake.warehouse)}).put(pa.table({"n": [1]}))
+        (lake.configs / f"{name}.json").write_text(json.dumps(_config(name, relative)))
+
+    found = {table.identifier: layer_of(table) for table in discover_tables([lake.configs]).tables}
+
+    assert found == {"demo.rides": None, "demo.secret": None, "demo.gold_extra": "gold", "demo.silver_extra": "silver",
+                     "demo.goldfish": None}  # the prefix is the layer and an underscore, so goldfish has none
+    assert sorted(table.identifier for table in discover_tables([lake.configs], layer="gold").tables) == [
+        "demo.gold_extra"]
+    with LakeTools.from_sources([lake.configs], layers="silver", audit_path=tmp_path / "audit.jsonl",
+                                iceberg_audit=False) as served:
+        assert sorted(served.tables) == ["demo.goldfish", "demo.rides", "demo.secret", "demo.silver_extra"]
+        described = _ok(served, "describe_table", table="demo.silver_extra")["contract"]["layer"]
+        listed = {item["table"]: item["layer"] for item in _ok(served, "list_tables")["tables"]}
+        assert described == "silver" and listed["demo.silver_extra"] == "silver" and listed["demo.goldfish"] is None
+
+
+def test_what_a_table_says_of_its_layer_wins_over_the_prefix_of_its_name(lake):
+    relative = {"identifier": "demo", "warehouse_path": "../warehouse"}
+    extra = Iceberg("gold_extra", {"identifier": "demo", "warehouse_path": str(lake.warehouse)})
+    extra.put(pa.table({"n": [1]}))
+    config = _config("gold_extra", relative)
+    (lake.configs / "gold_extra.json").write_text(json.dumps(config))
+    _document(extra, Docs(layer="bronze"))
+
+    own = next(table for table in discover_tables([lake.configs]).tables if table.identifier == "demo.gold_extra")
+    assert layer_of(own) == "bronze"  # the table says it itself
+
+    config["metadata"]["docs"] = {"layer": "silver"}
+    (lake.configs / "gold_extra.json").write_text(json.dumps(config))
+    declared = next(table for table in discover_tables([lake.configs]).tables if table.identifier == "demo.gold_extra")
+    assert layer_of(declared) == "silver"  # and the config of the table says it before the table does
+
+
+def test_the_config_that_writes_a_table_is_kept_with_it_and_not_the_one_that_named_it_first(lake):
+    reader = {"identifier": "reader", "metadata": {
+        "source": {"name": "rides", "format": "ICEBERG",
+                   "catalog": {"identifier": "demo", "warehouse_path": "../warehouse"}},
+        "target": {"name": "copy", "format": "CSV", "path": "copy.csv"}}}
+    (lake.configs / "a_reader.json").write_text(json.dumps(reader))
+
+    tables = {table.identifier: table for table in discover_tables([lake.configs]).tables}
+
+    assert tables["demo.rides"].source.endswith("a_reader.json")  # the first file that named it, which only reads it
+    assert tables["demo.rides"].config == str(lake.configs / "rides.json")  # and the one that writes it
+    assert tables["demo.secret"].config == str(lake.configs / "secret.json")
+    Iceberg("loose", {"identifier": "demo", "warehouse_path": str(lake.warehouse)}).put(pa.table({"n": [1]}))
+    (lake.configs / "b_reads_loose.json").write_text(json.dumps({"identifier": "b_reads_loose", "metadata": {
+        "source": {"name": "loose", "format": "ICEBERG",
+                   "catalog": {"identifier": "demo", "warehouse_path": "../warehouse"}},
+        "target": {"name": "loose_copy", "format": "CSV", "path": "loose_copy.csv"}}}))
+    loose = {table.identifier: table for table in discover_tables([lake.configs]).tables}["demo.loose"]
+    assert loose.source.endswith("b_reads_loose.json") and loose.config is None  # nothing writes it, a config reads it
+    spec = lake.configs.parent / "catalog.json"
+    spec.write_text(json.dumps({"catalog": {"identifier": "demo", "warehouse_path": str(lake.warehouse)}}))
+    assert next(table for table in discover_tables(catalogs=[spec]).tables).config is None  # no config writes it
+
+
+def test_the_metrics_that_a_server_can_answer_are_the_ones_over_the_tables_that_it_serves(lake, tmp_path):
+    metrics = {
+        "apiVersion": "ldp/v1", "kind": "Metrics", "identifier": "ride_metrics", "who": "ops",
+        "semantic_models": [{"name": "rides", "table": "demo.rides", "description": "Rides.",
+                             "time_dimension": {"column": "pickup_ts", "grains": ["day"]}, "dimensions": ["city"],
+                             "measures": [{"name": "fares", "agg": "sum", "expr": "fare"}]}],
+        "metrics": [{"name": "fare_total", "type": "simple", "measure": "fares", "description": "Fares."}]}
+    (lake.configs / "metrics.json").write_text(json.dumps(metrics))
+
+    with LakeTools.from_sources([lake.configs], audit_path=tmp_path / "audit.jsonl", iceberg_audit=False) as served:
+        definitions = served.metric_definitions()
+        assert [metric.name for metric in definitions.metrics] == ["fare_total"]
+    with LakeTools.from_sources([lake.configs], allow="demo.secret", audit_path=tmp_path / "audit.jsonl",
+                                iceberg_audit=False) as served:
+        assert served.metric_definitions().metrics == ()  # its table is not served, so neither is its metric
+
+
 def test_sample_rows(tools):
     sample = _ok(tools, "sample_rows", table="demo.rides", n=2)
     assert sample["table"] == "demo.rides" and sample["row_count"] == 2

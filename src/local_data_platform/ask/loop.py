@@ -29,7 +29,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-import re
 import secrets
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -40,6 +39,8 @@ from local_data_platform.exceptions import ConfigError
 from local_data_platform.logger import get_logger
 
 from .client import AnthropicClient, ModelClient, ModelError
+from .context import DEFAULT_CONTEXT_TOKENS, ContextPack, build_pack, freshness_note, freshness_of
+from .paths import scrub as _scrub
 from .prompts import ANSWER_SCHEMA, PROMPT_VERSION, QUERY_TOOLS, first_message, system_blocks, tool_definitions
 from .result import (ANSWERED, ATTEMPTS_EXHAUSTED, BAD_ANSWER, CANNOT_ANSWER, MODEL_ERROR, MODEL_STOPPED, REFUSED,
                      RERUN_FAILED, STEPS_EXHAUSTED, TRUNCATED, UNCONFIRMED, AskResult, Attempt, Step, TableRead,
@@ -55,6 +56,9 @@ DEFAULT_EFFORT = "medium"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_MAX_STEPS = 10
+DEFAULT_LAYERS = ("gold", "silver")
+"""The layers of the tables that ``ldp ask`` reads unless it is told others. A table of a layer that is not named is not
+served, so the bronze tables are used only when they are named. A table that has no layer is served."""
 DEFAULT_MAX_TOKENS = 16000
 """The most tokens of one reply, thinking and tool calls included. Thinking is always on for the default model."""
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -78,6 +82,8 @@ class AskOptions:
         max_steps: Stop after this many turns of the model.
         max_tokens: The most tokens of one reply.
         no_rows: Send no cell value to the model.
+        context_tokens: The most estimated tokens of the context pack, which is the description of the tables that goes
+            before the question. 0 sends none.
     """
 
     model: str = DEFAULT_MODEL
@@ -86,6 +92,7 @@ class AskOptions:
     max_steps: int = DEFAULT_MAX_STEPS
     max_tokens: int = DEFAULT_MAX_TOKENS
     no_rows: bool = False
+    context_tokens: int = DEFAULT_CONTEXT_TOKENS
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -96,6 +103,9 @@ class AskOptions:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a whole number of at least 1, got {value!r}")
+        if (isinstance(self.context_tokens, bool) or not isinstance(self.context_tokens, int)
+                or self.context_tokens < 0):
+            raise ValueError(f"context_tokens must be a whole number of at least 0, got {self.context_tokens!r}")
 
 
 @dataclass(frozen=True)
@@ -225,10 +235,6 @@ def _dump(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-_PATH_WORD = re.compile(r"\S*[\\/]\S*")
-"""A word with a slash in it, which in a message of the tools is a path on this machine."""
-
-
 def _strings(node: Any) -> Iterator[str]:
     if isinstance(node, str):
         yield node
@@ -243,23 +249,6 @@ def _strings(node: Any) -> Iterator[str]:
 def _own_text(arguments: Any) -> str:
     """Everything that the model wrote in the arguments of a call, in one text."""
     return "\n".join(_strings(arguments))
-
-
-_EDGE = "\"'`()[]{}<>,.;:"
-"""The marks that a message puts around a word, and the dots that DuckDB puts where it cuts a quote of the SQL."""
-
-
-def _scrub(text: str, own: str = "") -> str:
-    """``text`` with each word that has a slash in it replaced by ``<path>``, except what the model wrote itself.
-
-    A word is the model's when it, without the marks around it, is part of ``own``. DuckDB quotes the SQL in its
-    errors and cuts the quote where it likes, so the word can be the end of what the model wrote. The marks are not
-    slashes, so what is left of a word always has one in it.
-    """
-    def keep_or_hide(word: re.Match[str]) -> str:
-        return word.group(0) if word.group(0).strip(_EDGE) in own else "<path>"
-
-    return _PATH_WORD.sub(keep_or_hide, text)
 
 
 _TEXT_KEYS = ("error", "reason")
@@ -440,6 +429,32 @@ def _reads(tools: LakeTools, pinned: Mapping[str, tuple[Any, bool, int | None]],
                       snapshot_id=tools.sandbox.snapshot_of(identifier),
                       source=describe_source(release, held, identifier, tools.live))
             for identifier, (release, held, _) in pinned.items() if identifier in wanted]
+
+
+def _context(tools: LakeTools, options: AskOptions,
+             pinned: Mapping[str, tuple[Any, bool, int | None]]) -> tuple[ContextPack | None, str | None]:
+    """The context pack of the tables that the run serves, and the note of when each of them was committed.
+
+    The pack does not depend on the question, and it holds only what a commit to the lake changes, so a run that asks
+    after another with no commit between them sends the same bytes, which the API can serve from its cache. The note is
+    what changes from run to run, and it goes after the question.
+
+    Returns:
+        Both, or ``(None, None)`` when ``options.context_tokens`` is 0.
+    """
+    if options.context_tokens == 0:
+        return None, None
+    discovery = tools.discovery
+    served = [table for table in discovery.tables if table.identifier in pinned]  # the ones that the sandbox serves
+    pack = build_pack(
+        served, metrics=tools.metric_definitions(),
+        sql_names={table.identifier: tools.sandbox.sql_name(table.identifier) for table in served},
+        max_tokens=options.context_tokens, values=not options.no_rows,
+        layers=list(discovery.layers) if discovery.layers else [discovery.layer] if discovery.layer else None)
+    by_identifier = {table.identifier: table for table in served}
+    reads = {read.table: read for read in _reads(tools, pinned, only=pack.tables)}
+    return pack, freshness_note([freshness_of(by_identifier[name], reads[name].snapshot_id, reads[name].release)
+                                 for name in pack.tables])
 
 
 def _now() -> dt.datetime:
@@ -683,8 +698,11 @@ def _converse(question: str, tools: LakeTools, client: ModelClient, options: Ask
     """The turns of one run, once the tables are held."""
     state = _Run(question, tools, options, pinned)
     definitions = state.definitions
-    messages: list[dict[str, Any]] = [first_message(question, no_rows=options.no_rows)]
+    pack, freshness = _context(tools, options, pinned)
+    messages: list[dict[str, Any]] = [first_message(
+        question, no_rows=options.no_rows, context=pack.block() if pack is not None else None, freshness=freshness)]
     result = state.result
+    result.context = pack.as_dict() if pack is not None else None
     for number in range(1, options.max_steps + 1):
         try:
             response = client.create(build_request(options, definitions, messages))
@@ -755,13 +773,14 @@ def _listed(paths: str | os.PathLike | Iterable[str | os.PathLike]) -> list[str 
 
 
 def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable[str | Path] = (),
-        allow: str | Iterable[str] | None = None, layer: str | None = None, tools: LakeTools | None = None,
-        client: ModelClient | None = None, model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
-        max_attempts: int = DEFAULT_MAX_ATTEMPTS, max_steps: int = DEFAULT_MAX_STEPS,
-        max_tokens: int = DEFAULT_MAX_TOKENS, no_rows: bool = False, live: bool = False,
-        max_rows: int | None = None, timeout_s: float | None = None, audit_path: str | Path | None = None,
-        iceberg_audit: bool = True, native: bool | None = None, install_extensions: bool = False,
-        transcript: bool = True, transcript_dir: str | Path | None = None) -> AskResult:
+        allow: str | Iterable[str] | None = None, layer: str | None = None, layers: str | Iterable[str] | None = None,
+        tools: LakeTools | None = None, client: ModelClient | None = None, model: str = DEFAULT_MODEL,
+        effort: str = DEFAULT_EFFORT, max_attempts: int = DEFAULT_MAX_ATTEMPTS, max_steps: int = DEFAULT_MAX_STEPS,
+        max_tokens: int = DEFAULT_MAX_TOKENS, no_rows: bool = False, context_tokens: int = DEFAULT_CONTEXT_TOKENS,
+        live: bool = False, max_rows: int | None = None, timeout_s: float | None = None,
+        audit_path: str | Path | None = None, iceberg_audit: bool = True, native: bool | None = None,
+        install_extensions: bool = False, transcript: bool = True,
+        transcript_dir: str | Path | None = None) -> AskResult:
     """Ask a question about some tables, and get an answer that LDP has confirmed by running it.
 
     This is what ``ldp ask`` runs. The tables are the ones of ``configs`` and ``catalogs`` as ``ldp mcp`` serves them,
@@ -774,6 +793,10 @@ def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable
         catalogs: Catalog spec files, as ``--catalog`` takes them. One path, or any iterable of paths.
         allow: The table allowlist, as ``--allow`` takes it.
         layer: Only the tables of this layer, as ``--layer`` takes it.
+        layers: The layers whose tables are used, as ``--layers`` takes them, one comma-separated text or a list. A
+            table of a layer that is not named is not served, and a table that has no layer is. By default
+            :data:`DEFAULT_LAYERS`, so a bronze table is used only when it is named. Not with ``layer`` and not with
+            ``tools``.
         tools: Tools that the caller made, in place of ``configs`` and ``catalogs``. The caller closes them, and their
             ``live`` setting is the one that counts. A run puts the tables at the release it reads and lets every table
             follow its latest snapshot again when it ends, so a table that the caller had put at a snapshot with
@@ -786,7 +809,9 @@ def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable
         max_steps: Stop after this many turns of the model.
         max_tokens: The most tokens of one reply.
         no_rows: Send no cell value to the model: ``sample_rows`` is off and a query gives it only a row count and the
-            column types.
+            column types. The values that the checks of a table accept are not sent either.
+        context_tokens: The most estimated tokens of the context pack, see
+            :func:`local_data_platform.ask.context.build_pack`. 0 sends no context.
         live: Read the tables as they are now, in place of the current release.
         max_rows: The row cap of every result (default ``ldp mcp``'s).
         timeout_s: Stop a query after this many seconds (default ``ldp mcp``'s).
@@ -808,7 +833,9 @@ def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable
         CredentialsNotFound: If no ``client`` was given and there are no credentials.
     """
     options = AskOptions(model=model, effort=effort, max_attempts=max_attempts, max_steps=max_steps,
-                         max_tokens=max_tokens, no_rows=no_rows)
+                         max_tokens=max_tokens, no_rows=no_rows, context_tokens=context_tokens)
+    if layer is not None and layers is not None:
+        raise ValueError("give layer or layers, and not both")
     if not isinstance(question, str) or not question.strip():
         raise ConfigError("ask needs a question")
     if len(question) > MAX_QUESTION_CHARS:
@@ -817,8 +844,9 @@ def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable
     if tools is not None and (config_files or catalog_files):
         raise ValueError("pass tools, or configs and catalogs, and not both")
     if tools is not None:
-        given = {"allow": allow is not None, "layer": layer is not None, "live": live, "max_rows": max_rows is not None,
-                 "timeout_s": timeout_s is not None, "audit_path": audit_path is not None, "native": native is not None,
+        given = {"allow": allow is not None, "layer": layer is not None, "layers": layers is not None, "live": live,
+                 "max_rows": max_rows is not None, "timeout_s": timeout_s is not None,
+                 "audit_path": audit_path is not None, "native": native is not None,
                  "install_extensions": install_extensions, "iceberg_audit": not iceberg_audit}
         ignored = [name for name, was_given in given.items() if was_given]
         if ignored:
@@ -831,7 +859,9 @@ def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable
         from local_data_platform.mcp_server.tools import DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT_S, LakeTools
 
         served = LakeTools.from_sources(
-            config_files, catalog_files, allow=allow, layer=layer, audit_path=audit_path, iceberg_audit=iceberg_audit,
+            config_files, catalog_files, allow=allow, layer=layer,
+            layers=DEFAULT_LAYERS if layer is None and layers is None else layers, audit_path=audit_path,
+            iceberg_audit=iceberg_audit,
             max_rows=DEFAULT_MAX_ROWS if max_rows is None else max_rows,
             timeout_s=DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s, native=native,
             install_extensions=install_extensions, tool_prefix="ask.", live=live)
@@ -846,7 +876,8 @@ def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable
             folder = Path(transcript_dir) if transcript_dir is not None else default_transcript_dir(served)
             try:
                 result.transcript = str(write_transcript(
-                    result, folder, limits={"max_attempts": max_attempts, "max_steps": max_steps}))
+                    result, folder, limits={"max_attempts": max_attempts, "max_steps": max_steps,
+                                            "context_tokens": context_tokens}))
             except OSError as error:
                 logger.warning("could not write the transcript to %s: %s", folder, error.strerror or error)
         return result
@@ -856,7 +887,9 @@ def ask(question: str, *, configs: Iterable[str | Path] = (), catalogs: Iterable
 
 
 __all__ = [
+    "DEFAULT_CONTEXT_TOKENS",
     "DEFAULT_EFFORT",
+    "DEFAULT_LAYERS",
     "DEFAULT_MAX_ATTEMPTS",
     "DEFAULT_MAX_STEPS",
     "DEFAULT_MAX_TOKENS",

@@ -115,11 +115,11 @@ the code.
 
 ## Search
 
-`ldp search` and the `search_catalog` tool of `ldp mcp` rank tables by what they say about themselves, with BM25 from the
-standard library and no model. `search_tables` reads the tables that discovery found and ranks them for some words, and
-`search_documents` ranks what `document_of` read, so a test or a notebook can search with no catalog at all. An `Index`
-is BM25 over any documents that have weighted fields. [Finding a table](agents.md#finding-a-table) shows what an agent
-gets back.
+`ldp search` and the `search_catalog` tool of `ldp mcp` rank tables by what they say about themselves, with BM25 from
+the standard library and no model, and the gold tables come before the silver and bronze ones whatever their score.
+`search_tables` reads the tables that discovery found and ranks them for some words, and `search_documents` ranks what
+`document_of` read, so a test or a notebook can search with no catalog at all. An `Index` is BM25 over any documents
+that have weighted fields. [Finding a table](agents.md#finding-a-table) shows what an agent gets back.
 
 `ldp search --table` and `search` rank the rows of a table. `search` finds the table in some configs or catalogs, reads
 its current snapshot and ranks its text columns for the words, and `search_records` does the same for a table that
@@ -189,6 +189,15 @@ wrote, but for the blocks that the loop leaves out of a response that fell back 
 from a list of responses and keeps a copy of each request, which is what `ldp ask --replay` and the tests of the command
 run on, and `RecordingClient` saves the responses of another client as a cassette that `read_cassette` and
 `ldp ask --replay` read. The tests of the loop use a scripted client of their own.
+
+What the model reads before it asks for anything is the context pack. `table_context(table)` gives one table as a block
+of JSON with its description, layer, owner, grain, primary key, columns with their types and docs, metrics, join keys,
+accepted values and latest quality verdict, read from the keys that `ldp run` and `ldp gold sync` write, from the
+metrics files and from `_ldp`, and from the config of the table when it has no contract. `build_pack(tables)` puts the
+blocks of some tables into one text, the gold tables first, and cuts it at a number of estimated tokens by leaving out
+the tables at the bottom. It holds nothing that changes without a commit, so two packs built with no commit between them
+are the same bytes, which is what lets the API serve the start of the next request from its prompt cache. `freshness_of`
+and `freshness_note` are the part that does change, when each table was last committed, and it goes after the question.
 
 ::: local_data_platform.ask
     options:

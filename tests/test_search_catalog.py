@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from local_data_platform import contracts
+from local_data_platform.contracts import layer_rank
 from local_data_platform.exceptions import ConfigError
 from local_data_platform.mcp_server.discovery import discover_tables
 from local_data_platform.search import catalog
@@ -25,7 +26,7 @@ from local_data_platform.search.catalog import (
     search_documents,
     search_tables,
 )
-from tests.search_lake import DOCS, TABLES, build_lake
+from tests.search_lake import DOCS, TABLES, add_listings, build_lake
 
 # ---------------------------------------------------------------------- documents written by hand
 
@@ -52,6 +53,11 @@ def keys(found) -> list[str]:
     return [hit.table for hit in found.hits]
 
 
+def best(found) -> str:
+    """The table that the words match best. It is not always the first of the list, because the layer comes first."""
+    return min(found.hits, key=lambda hit: (-hit.score, hit.table)).table
+
+
 def test_the_table_that_the_words_are_about_comes_first():
     found = search_documents(LAKE, "monthly customer churn")
     assert keys(found)[0] == "gold.churn_by_month"
@@ -65,7 +71,79 @@ def test_the_table_that_the_words_are_about_comes_first():
     ("what the orders cost", "gold.daily_sales"), ("order id", "raw.orders"),
 ])
 def test_each_table_is_found_by_the_words_of_its_name_owner_description_and_columns(query, first):
-    assert keys(search_documents(LAKE, query))[0] == first
+    found = search_documents(LAKE, query, limit=10)
+    own = next(hit for hit in found.hits if hit.table == first)
+
+    assert best(found) == first
+    # The list starts with the table, or with a table of a better layer that has one of the words as well. "raw
+    # customers" lists gold.churn_by_month first, because its description says customers. The tests below say why.
+    assert found.hits[0] is own or layer_rank(found.hits[0].layer) < layer_rank(own.layer)
+
+
+# ---------------------------------------------------------------------- the layer comes before the score
+
+
+def test_a_gold_table_is_listed_before_a_silver_one_before_a_bronze_one_before_a_table_with_no_layer():
+    bronze = doc("a.stock_raw", layer="bronze", description="Stock stock stock.", columns={"stock": None})
+    silver = doc("a.stock_clean", layer="silver", description="Stock.", columns={"stock": None})
+    gold = doc("a.stock_report", layer="gold", description="A report.", columns={"stock": None})
+    none = doc("a.stock", description="Stock stock stock.", columns={"stock": None, "stock_id": None})
+    found = search_documents([none, bronze, silver, gold], "stock")
+    scores = {hit.table: hit.score for hit in found.hits}
+
+    assert keys(found) == ["a.stock_report", "a.stock_clean", "a.stock_raw", "a.stock"]
+    assert [hit.rank for hit in found.hits] == [1, 2, 3, 4]
+    assert scores["a.stock_report"] < scores["a.stock_clean"] < scores["a.stock_raw"]  # the better match is lower
+    assert best(found) in ("a.stock_raw", "a.stock")
+
+
+def test_the_score_orders_the_tables_of_one_layer_and_a_tie_goes_by_the_name_of_the_table():
+    strong = doc("a.zeta", layer="gold", description="Refund.", columns={"refund": None})
+    weak = doc("a.alpha", layer="gold", description="Refund.")
+    tied_b = doc("a.b_tie", layer="silver", description="Refund.")
+    tied_a = doc("a.a_tie", layer="silver", description="Refund.")
+    found = search_documents([tied_b, weak, tied_a, strong], "refund")
+
+    assert keys(found) == ["a.zeta", "a.alpha", "a.a_tie", "a.b_tie"]
+    assert found.hits[2].score == found.hits[3].score
+
+
+def test_the_limit_cuts_the_list_after_the_layers_have_put_it_in_order_and_the_counts_do_not_change():
+    gold = doc("a.report", layer="gold", description="A report of the takings of the month.")
+    silver = doc("a.takings", layer="silver", description="Takings.", columns={"takings": None})
+    found = search_documents([silver, gold], "takings", limit=1)
+
+    assert keys(found) == ["a.report"] and found.matches == 2 and found.searched == 2
+
+
+def test_a_table_that_matches_no_word_is_not_listed_whatever_its_layer():
+    assert keys(search_documents([doc("a.report", layer="gold"), doc("a.takings", layer="silver")], "takings")) == [
+        "a.takings"]
+
+
+def test_the_layer_comes_from_the_prefix_of_the_name_when_nothing_else_says_it(tmp_path):
+    configs = build_lake(tmp_path)
+    for name in ("bronze_listings", "silver_listings", "gold_listings"):
+        add_listings(tmp_path, f"raw.{name}", {"listing_id": [1]})
+    discovery = discover_tables([configs])
+    try:
+        found = search_tables(discovery.tables, "listings")
+        assert [(hit.table, hit.layer) for hit in found.hits] == [
+            ("raw.gold_listings", "gold"), ("raw.silver_listings", "silver"), ("raw.bronze_listings", "bronze")]
+        assert document_of(next(t for t in discovery.tables if t.identifier == "raw.orders")).layer is None
+    finally:
+        discovery.close()
+
+
+def test_a_layer_that_the_table_carries_wins_over_the_prefix_of_its_name(tmp_path):
+    configs = build_lake(tmp_path)
+    add_listings(tmp_path, "raw.gold_listings", {"listing_id": [1]}, docs={"layer": "silver"})
+    discovery = discover_tables([configs])
+    try:
+        (hit,) = search_tables(discovery.tables, "listings").hits
+        assert hit.table == "raw.gold_listings" and hit.layer == "silver"
+    finally:
+        discovery.close()
 
 
 def test_a_question_is_a_query_and_its_stop_words_are_left_out():

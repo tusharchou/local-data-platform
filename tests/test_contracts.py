@@ -836,6 +836,35 @@ def test_the_layer_of_a_table_is_the_first_of_what_its_config_says_what_it_says_
     assert contracts.resolve_layer(declared, properties, namespace) == expected
 
 
+@pytest.mark.parametrize("declared, properties, namespace, name, expected", [
+    (None, {}, "robots", "gold_sales", "gold"),  # the prefix of the name, when nothing else says it
+    (None, {}, "robots", "silver_sales", "silver"),
+    (None, {}, "robots", "Bronze_Events", "bronze"),
+    (None, {}, "robots", " gold_sales ", "gold"),
+    ("silver", {}, "robots", "gold_sales", "silver"),  # the config of the table first
+    (None, {"ldp.layer": "bronze"}, "robots", "gold_sales", "bronze"),  # then what the table says of itself
+    (None, {}, "silver", "gold_sales", "silver"),  # then a namespace that is called after a layer, before the prefix
+    (None, {}, "robots", "goldfish", None),  # the prefix is the layer and an underscore
+    (None, {}, "robots", "gold", None),
+    (None, {}, "robots", "platinum_sales", None),
+    (None, {}, "robots", None, None),
+    (None, None, None, "gold_sales", "gold"),
+    ("  ", {"ldp.layer": " "}, "robots", "bronze_events", "bronze"),  # blank text says nothing
+])
+def test_the_prefix_of_the_name_of_a_table_is_its_layer_when_nothing_else_says_it(
+        declared, properties, namespace, name, expected):
+    assert contracts.resolve_layer(declared, properties, namespace, name) == expected
+
+
+def test_the_layers_are_in_the_order_of_a_list_of_tables_gold_silver_bronze_and_no_layer_last():
+    assert contracts.LAYER_ORDER == {"gold": 0, "silver": 1, "bronze": 2}
+    assert [contracts.layer_rank(layer) for layer in ("gold", "silver", "bronze", None, "", "platinum")] == [
+        0, 1, 2, 3, 3, 3]
+    assert sorted(["bronze", None, "gold", "platinum", "silver"], key=contracts.layer_rank) == [
+        "gold", "silver", "bronze", None, "platinum"]
+    assert set(contracts.LAYER_ORDER) == set(contracts.LAYERS)
+
+
 # --------------------------------------------------------------------------- a table that dbt built
 
 

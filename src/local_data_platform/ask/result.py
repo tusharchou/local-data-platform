@@ -180,6 +180,8 @@ class AskResult:
         prompt_version: The version of the system prompt, see :data:`local_data_platform.ask.prompts.PROMPT_VERSION`.
         live: Whether the tables were read as they are now, in place of the current release.
         no_rows: Whether no row value was sent to the model.
+        context: What the context pack held, which is its ``tables``, the ``omitted`` ones that did not fit, its
+            ``estimated_tokens``, its ``max_tokens`` and its ``digest``, or ``None`` when none was sent.
         id: The id of the run, which names its transcript.
         started_at: When the run started, in UTC.
         finished_at: When it ended, in UTC.
@@ -213,6 +215,7 @@ class AskResult:
     prompt_version: str = ""
     live: bool = False
     no_rows: bool = False
+    context: dict[str, Any] | None = None
     id: str = ""
     started_at: str = ""
     finished_at: str = ""
@@ -240,8 +243,8 @@ class AskResult:
             "status": self.status, "ok": self.ok, "message": self.message, "model": self.model,
             "served_by": self.served_by, "fallback_ran": self.fallback_ran, "effort": self.effort,
             "prompt_version": self.prompt_version, "live": self.live, "no_rows": self.no_rows,
-            "answer": self.answer, "sql": self.sql, "parameters": list(self.parameters), "evidence": self.evidence,
-            "metric_query": self.metric_query, "row_count": self.row_count,
+            "context": self.context, "answer": self.answer, "sql": self.sql, "parameters": list(self.parameters),
+            "evidence": self.evidence, "metric_query": self.metric_query, "row_count": self.row_count,
             "truncated_rows": self.truncated_rows, "tables_used": list(self.tables_used),
             "metrics_used": list(self.metrics_used), "assumptions": list(self.assumptions), "missing": self.missing,
             "reads": [read.as_dict() for read in self.reads],
@@ -266,7 +269,7 @@ def write_transcript(result: AskResult, directory: str | os.PathLike, *, limits:
     Args:
         result: The result of the run.
         directory: The folder, made when it is missing.
-        limits: ``max_attempts`` and ``max_steps`` of the run.
+        limits: ``max_attempts``, ``max_steps`` and ``context_tokens`` of the run.
 
     Raises:
         OSError: If the file cannot be written.

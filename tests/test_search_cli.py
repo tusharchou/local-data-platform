@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from local_data_platform.cli import build_parser, main
+from local_data_platform.contracts import layer_rank
 from local_data_platform.mcp_server.discovery import Discovery, discover_tables
 from local_data_platform.search import search_tables
 from local_data_platform.search.catalog import CatalogSearch, Column, TableHit
@@ -71,8 +72,10 @@ def test_the_other_tables_that_match_are_listed_after_it_with_a_dash_for_what_th
     assert sorted(by_table) == ["gold.churn_by_month", "raw.customers", "raw.orders", "silver.fct_orders"]
     assert by_table["raw.customers"][3:] == ["-", "customer_id", "-"]  # no layer, one column, no description
     assert by_table["silver.fct_orders"][3] == "silver"
-    scores = [float(cells[2]) for cells in rows(out)]
-    assert scores == sorted(scores, reverse=True)
+    # The layer comes first, so the scores are not in order, but they are in each layer.
+    order = [(layer_rank(None if cells[3] == "-" else cells[3]), -float(cells[2]), cells[1]) for cells in rows(out)]
+    assert order == sorted(order)
+    assert [cells[3] for cells in rows(out)] == ["gold", "silver", "-", "-"]
 
 
 def test_the_words_may_be_given_without_quotes(lake, capsys):

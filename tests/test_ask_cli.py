@@ -24,7 +24,17 @@ from local_data_platform.ask.client import CASSETTE_FORMAT, ReplayClient, read_c
 from local_data_platform.ask.result import AskResult  # noqa: E402
 from local_data_platform.cli import main  # noqa: E402
 from local_data_platform.mcp_server.tools import DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT_S  # noqa: E402
-from tests.ask_lake import SENTINEL, Scripted, build_lake, final, reply, text, tool_use  # noqa: E402
+from tests.ask_lake import (  # noqa: E402
+    SENTINEL,
+    Scripted,
+    add_catalog,
+    asked,
+    build_lake,
+    final,
+    reply,
+    text,
+    tool_use,
+)
 
 CASSETTES = Path(__file__).parent / "data" / "ask"
 README = Path(__file__).parent.parent / "README.md"
@@ -333,7 +343,7 @@ def test_the_options_reach_the_model_and_the_tools(lake, capsys, monkeypatch):
     data = json.loads(out)
     assert data["live"] is True and data["no_rows"] is True and data["effort"] == "xhigh"
     assert data["reads"][0]["source"] == "the tables as they are now" and data["rows"] == [[4]]
-    assert request["messages"][0]["content"][0] == {"type": "text", "text": "what was it"}
+    assert asked(request)[0] == {"type": "text", "text": "what was it"}
 
 
 def test_each_option_of_the_command_reaches_ask_as_the_value_that_was_typed(lake, capsys, monkeypatch, tmp_path):
@@ -358,9 +368,9 @@ def test_each_option_of_the_command_reaches_ask_as_the_value_that_was_typed(lake
     assert isinstance(seen.pop("client"), ReplayClient)
     assert seen == {
         "question": "a question", "configs": ["c1", "c2"], "catalogs": ["k1"], "allow": ["gold.*"], "layer": "gold",
-        "model": "claude-sonnet-5-5", "effort": "high", "max_attempts": 2, "max_steps": 3, "no_rows": True,
-        "live": True, "max_rows": 7, "timeout_s": 9.0, "audit_path": str(audit), "iceberg_audit": False,
-        "native": False, "install_extensions": True}
+        "layers": None, "model": "claude-sonnet-5-5", "effort": "high", "max_attempts": 2, "max_steps": 3,
+        "context_tokens": 20000, "no_rows": True, "live": True, "max_rows": 7, "timeout_s": 9.0,
+        "audit_path": str(audit), "iceberg_audit": False, "native": False, "install_extensions": True}
 
 
 def test_without_those_options_ask_gets_the_defaults_of_ldp_mcp_and_of_the_loop(lake, capsys, monkeypatch):
@@ -379,10 +389,10 @@ def test_without_those_options_ask_gets_the_defaults_of_ldp_mcp_and_of_the_loop(
 
     seen.pop("client")
     assert seen == {
-        "configs": [str(lake.configs)], "catalogs": [], "allow": None, "layer": None, "model": "claude-opus-5-5",
-        "effort": "medium", "max_attempts": 4, "max_steps": 10, "no_rows": False, "live": False,
-        "max_rows": DEFAULT_MAX_ROWS, "timeout_s": DEFAULT_TIMEOUT_S, "audit_path": None, "iceberg_audit": True,
-        "native": None, "install_extensions": False}
+        "configs": [str(lake.configs)], "catalogs": [], "allow": None, "layer": None, "layers": None,
+        "model": "claude-opus-5-5", "effort": "medium", "max_attempts": 4, "max_steps": 10, "context_tokens": 20000,
+        "no_rows": False, "live": False, "max_rows": DEFAULT_MAX_ROWS, "timeout_s": DEFAULT_TIMEOUT_S,
+        "audit_path": None, "iceberg_audit": True, "native": None, "install_extensions": False}
 
 
 def test_the_question_may_be_one_quoted_argument_or_many_words(lake, capsys, monkeypatch):
@@ -391,7 +401,7 @@ def test_the_question_may_be_one_quoted_argument_or_many_words(lake, capsys, mon
     ldp(capsys, "--config", lake.configs, "which city had the most churn last month?")
     ldp(capsys, "--config", lake.configs, "which", "city", "had", "the", "most", "churn", "last", "month?")
 
-    texts = [request["messages"][0]["content"][0]["text"] for request in scripted.requests]
+    texts = [asked(request)[0]["text"] for request in scripted.requests]
     assert texts == ["which city had the most churn last month?"] * 2
 
 
@@ -416,7 +426,87 @@ def test_allow_and_layer_limit_what_the_model_can_see(lake, capsys, monkeypatch)
     assert [table["table"] for table in listed] == ["gold.gold_orders"]
 
 
+def listed_by(capsys, monkeypatch, lake, tmp_path, *options) -> list[str]:
+    """The tables that ``list_tables`` gives the model, for a lake that has a gold, a bronze and an unlayered table."""
+    bronze = add_catalog(tmp_path, "bronze", "clicks", "raw_clicks")
+    scripted = script(monkeypatch, reply(tool_use("list_tables")), reply(stop_reason="end_turn"))
+
+    ldp(capsys, "--config", lake.configs, "--catalog", lake.rides_spec, "--catalog", bronze, *options, *QUESTION)
+
+    return sorted(table["table"] for table in json.loads(scripted.requests[1]["messages"][-1]["content"][0]["content"])[
+        "tables"])
+
+
+def test_by_default_a_bronze_table_is_left_out_and_a_table_with_no_layer_is_kept(lake, capsys, monkeypatch, tmp_path):
+    assert listed_by(capsys, monkeypatch, lake, tmp_path) == ["demo.rides", "gold.gold_orders"]
+
+
+def test_layers_names_the_layers_to_use_and_a_table_with_no_layer_is_kept_whatever_it_names(
+        lake, capsys, monkeypatch, tmp_path):
+    assert listed_by(capsys, monkeypatch, lake, tmp_path, "--layers", "bronze") == ["bronze.clicks", "demo.rides"]
+    assert listed_by(capsys, monkeypatch, lake, tmp_path, "--layers", "gold, bronze") == [
+        "bronze.clicks", "demo.rides", "gold.gold_orders"]
+    assert listed_by(capsys, monkeypatch, lake, tmp_path, "--layers", "silver") == ["demo.rides"]
+
+
+def test_layer_is_still_exactly_one_layer_and_is_not_given_with_layers(lake, capsys, monkeypatch, tmp_path):
+    assert listed_by(capsys, monkeypatch, lake, tmp_path, "--layer", "bronze") == ["bronze.clicks"]
+    script(monkeypatch)
+
+    code, out, err = ldp(capsys, "--config", lake.configs, "--layer", "gold", "--layers", "silver", *QUESTION)
+
+    assert code == 1 and out == "" and "give --layer or --layers, and not both" in err and "Traceback" not in err
+
+
+def test_a_layer_that_is_none_of_the_three_is_refused_with_a_message(lake, capsys, monkeypatch):
+    script(monkeypatch)
+
+    code, out, err = ldp(capsys, "--config", lake.configs, "--layers", "gold,platinum", *QUESTION)
+
+    assert code == 1 and out == "" and "platinum" in err and "Traceback" not in err
+
+
+def test_layers_and_the_number_of_tokens_of_the_context_reach_ask_as_they_were_typed(lake, capsys, monkeypatch):
+    seen = {}
+
+    def fake_ask(question, **options):
+        seen.update(options)
+        return AskResult(question=question, status="model_error", message="stopped by the test", model="m",
+                         effort="low", prompt_version="ask-2", live=False, no_rows=False,
+                         started_at="2026-01-01T00:00:00Z", id="x")
+
+    monkeypatch.setattr("local_data_platform.ask.loop.ask", fake_ask)
+    script(monkeypatch)
+
+    ldp(capsys, "--config", lake.configs, "--layers", "gold,bronze", "--context-tokens", "1500", *QUESTION)
+
+    assert (seen["layers"], seen["context_tokens"], seen["layer"]) == ("gold,bronze", 1500, None)
+
+
+def test_the_context_goes_before_the_question_unless_it_is_asked_for_in_no_tokens(lake, capsys, monkeypatch):
+    with_context = script(monkeypatch, reply(stop_reason="end_turn"))
+    ldp(capsys, "--config", lake.configs, *QUESTION)
+    without = script(monkeypatch, reply(stop_reason="end_turn"))
+
+    ldp(capsys, "--config", lake.configs, "--context-tokens", "0", *QUESTION)
+
+    assert with_context.requests[0]["messages"][0]["content"][0]["text"].startswith("<lake_context>")
+    assert without.requests[0]["messages"][0]["content"] == [{"type": "text", "text": "what was it"}]
+
+
+def test_when_the_context_leaves_tables_out_the_answer_says_how_many_and_what_decides_it(lake, capsys):
+    code, out, _ = replay(capsys, lake, "answer_first_try", "--context-tokens", "10")
+
+    assert code == 0
+    assert ("The context left out 1 table that did not fit in 10 tokens (--context-tokens), which the model can still "
+            "find with its tools.") in out
+    none_left_out = replay(capsys, lake, "answer_first_try")[1]
+    assert "The context left out" not in none_left_out
+
+
 @pytest.mark.parametrize("arguments, message", [
+    (["--context-tokens", "-1"], "argument --context-tokens: expected a number of at least 0, got -1"),
+    (["--context-tokens", "many"], "argument --context-tokens: expected a whole number, got 'many'"),
     (["--max-steps", "0"], "argument --max-steps: expected a number of at least 1, got 0"),
     (["--max-attempts", "x"], "argument --max-attempts: expected a whole number, got 'x'"),
     (["--effort", "ultra"], "argument --effort: invalid choice: 'ultra'"),
@@ -437,8 +527,11 @@ def test_the_help_lists_the_command_and_its_options_and_says_what_goes_to_the_ap
     out = capsys.readouterr().out
     assert code == 0
     for option in ("--model", "--effort", "--max-attempts", "--max-steps", "--no-rows", "--live", "--json", "--record",
-                   "--replay", "--config", "--catalog", "--allow", "--layer", "--max-rows", "--audit"):
+                   "--replay", "--config", "--catalog", "--allow", "--layer", "--layers", "--context-tokens",
+                   "--max-rows", "--audit"):
         assert option in out
+    flat = " ".join(out.split())
+    assert "(default gold,silver)" in flat and "(default 20000)" in flat and "bronze tables are used only when" in flat
     assert "claude-opus-5-5" in out and "ANTHROPIC_API_KEY" in out and "ant auth login" in out
     assert "go to the Anthropic API" in " ".join(out.split()) and "local-data-platform[llm]" in out
 
@@ -537,7 +630,7 @@ def test_a_run_can_be_recorded_and_the_cassette_replays_to_the_same_answer_and_h
 
     data = json.loads(cassette.read_text())
     assert code == 0 and data["format"] == CASSETTE_FORMAT and len(data["responses"]) == 3
-    assert (data["model"], data["prompt_version"]) == ("claude-sonnet-5-5", "ask-1") and "note" not in data
+    assert (data["model"], data["prompt_version"]) == ("claude-sonnet-5-5", "ask-2") and "note" not in data
     assert SENTINEL not in cassette.read_text()  # sample_rows returned it, and a cassette holds no tool result
     assert sorted(path.name for path in cassette.parent.iterdir()) == ["recorded.json"]  # no temporary file is left
     code, replayed, _ = ldp(capsys, "--config", lake.configs, "--replay", cassette, "--json", *QUESTION)

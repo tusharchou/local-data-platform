@@ -70,6 +70,14 @@ def test_the_description_says_what_is_read_how_it_is_ranked_and_what_to_do_next(
         assert words in description
 
 
+def test_the_description_tells_the_agent_that_the_gold_tables_come_first_and_not_the_best_score(tools):
+    description = spec_of(tools).description
+
+    assert ("The gold tables come first, then the silver ones, the bronze ones and the ones with no layer, and the "
+            "score orders the tables of one layer.") in description
+    assert "best first" not in description  # a lower score above a higher one is the rule, and the agent is told so
+
+
 def test_the_instructions_send_an_agent_to_the_search_when_it_does_not_know_the_table(tools):
     instructions = tools.instructions()
     assert "or search_catalog when you do not know which table holds what you want" in instructions
