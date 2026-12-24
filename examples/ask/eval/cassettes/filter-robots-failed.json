@@ -1,0 +1,54 @@
+{
+  "format": "ldp-ask-cassette/1",
+  "model": "scripted",
+  "prompt_version": "ask-2",
+  "origin": "scripted",
+  "note": "Written by examples/ask/eval/scripted_cassettes.py from the question that it answers. No model produced this file, and nothing in it was recorded from the API.",
+  "question": "How many episodes did not succeed?",
+  "responses": [
+    {
+      "id": "msg_scripted_filter-robots-failed_1",
+      "type": "message",
+      "role": "assistant",
+      "model": "scripted",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_scripted_filter-robots-failed_1",
+          "name": "query",
+          "input": {
+            "sql": "SELECT count(*) FROM robots.gold_episode_stats WHERE NOT success"
+          }
+        }
+      ],
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "id": "msg_scripted_filter-robots-failed_2",
+      "type": "message",
+      "role": "assistant",
+      "model": "scripted",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"outcome\": \"answered\", \"answer\": \"Scripted: the rows of the reference SQL.\", \"sql\": \"SELECT count(*) FROM robots.gold_episode_stats WHERE NOT success\", \"tables_used\": [], \"metrics_used\": [], \"assumptions\": [], \"missing\": \"\"}"
+        }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    }
+  ]
+}

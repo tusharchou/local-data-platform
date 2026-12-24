@@ -829,7 +829,7 @@ def test_python_dash_m_runs_the_cli():
 
 MODULE_COMMAND_NAMES = ("catalog", "schema", "plan", "runs", "commits", "datasets", "maintain", "spark", "mcp", "dbt",
                         "workflow", "backfill", "schedule", "gold", "metrics", "monitor", "status", "alert", "report",
-                        "dashboard", "insights", "search", "ask")
+                        "dashboard", "insights", "search", "ask", "ask-eval")
 
 
 def _command_names(parser) -> list[str]:
