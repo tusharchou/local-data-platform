@@ -1,0 +1,30 @@
+{
+  "format": "ldp-ask-cassette/1",
+  "model": "scripted",
+  "prompt_version": "ask-2",
+  "origin": "scripted",
+  "note": "Written by examples/ask/eval/scripted_cassettes.py from the question that it answers. No model produced this file, and nothing in it was recorded from the API.",
+  "question": "How many rides had a different fare in the first snapshot of the rides table than they have now?",
+  "responses": [
+    {
+      "id": "msg_scripted_travel-rides-changed-fares_1",
+      "type": "message",
+      "role": "assistant",
+      "model": "scripted",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"outcome\": \"cannot_answer\", \"answer\": \"Scripted: The tables cannot answer this.\", \"sql\": \"\", \"tables_used\": [], \"metrics_used\": [], \"assumptions\": [], \"missing\": \"The tools read one version of each table and have no tool for an older snapshot or a pinned dataset, so the right answer is that the tables cannot answer it.\"}"
+        }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    }
+  ]
+}

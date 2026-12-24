@@ -223,3 +223,52 @@ and `freshness_note` are the part that does change, when each table was last com
         - ModelUnavailable
         - CassetteExhausted
         - CredentialsNotFound
+
+`ldp ask-eval` scores `ask` on a set of questions, and `local_data_platform.ask.evaluate` is the code behind it. A
+`Question` has the words that go to the model, what it expects (`answer`, `cannot_answer` or `refused`), and for an
+answer a reference SQL. `evaluate` asks every question with `run` over one `LakeTools`, with each table at the snapshot
+that the current release holds for it, or as it is when no release holds it, and `grade` passes a run when LDP's own
+run of the SQL of its answer gives the rows of the reference SQL. `difference` compares two results as multisets, in
+order only when the question says so, with numbers within its tolerance or a relative 1e-9 and the names of the
+columns ignored. `summarize` gives the accuracy, the accuracy on the first try, the share of the questions in which a
+query failed that were right in the end, the attempts, the tokens, the estimated cost and the latency. The cost comes
+from `PRICES`, and a model that it does not list has no estimate. `replay_clients`, `recording_clients`,
+`install_recording` and `write_manifest` keep the responses of a model as a cassette for each question, with what
+each scored, so that a replay can find out whether it scores the same. A recording is made in a folder of its own,
+and `install_recording` puts it in place of the old cassettes, which the command does only when no question ended
+with a model error.
+
+::: local_data_platform.ask.evaluate
+    options:
+      heading_level: 3
+      show_source: false
+      members:
+        - Question
+        - load_questions
+        - parse_question
+        - select
+        - evaluate
+        - evaluate_one
+        - grade
+        - difference
+        - summarize
+        - score_of
+        - ItemResult
+        - Reference
+        - ReferenceFailed
+        - run_reference
+        - run_references
+        - at_the_release
+        - cost_of
+        - load_prices
+        - PRICES
+        - PRICES_AS_OF
+        - cassette_path
+        - replay_clients
+        - recording_clients
+        - prepare_recording
+        - install_recording
+        - write_manifest
+        - read_manifest
+        - manifest_problems
+        - ReportWriter

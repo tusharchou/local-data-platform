@@ -36,6 +36,7 @@ Commands::
     ldp search WORDS --config PATH [--catalog SPEC] [--allow TABLES] [--layer LAYER] [--limit N] [--json]   (search.cli)
     ldp search WORDS --table NAME --config PATH [--column COLUMN] [--id-column COLUMN] [--engine ENGINE]   (search.cli)
     ldp ask QUESTION --config PATH [--catalog SPEC] [--model MODEL] [--no-rows] [--live] [--json]   (ask.cli)
+    ldp ask-eval QUESTIONS.jsonl --config PATH (--replay DIR | --live [--record DIR]) [--model MODEL]   (ask.eval_cli)
 
 The commands in the second group are added by the ``add_cli`` function of the module named
 next to them (``docs/design/v0_1_1_platform.md`` C9).
@@ -110,6 +111,7 @@ MODULE_COMMANDS = (
     ("local_data_platform.insights.cli", ("insights",)),
     ("local_data_platform.search.cli", ("search",)),
     ("local_data_platform.ask.cli", ("ask",)),
+    ("local_data_platform.ask.eval_cli", ("ask-eval",)),
 )
 """``(module, commands)``: each module's ``add_cli(subparsers, parents=...)`` registers its commands."""
 

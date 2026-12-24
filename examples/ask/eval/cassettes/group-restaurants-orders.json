@@ -1,0 +1,54 @@
+{
+  "format": "ldp-ask-cassette/1",
+  "model": "scripted",
+  "prompt_version": "ask-2",
+  "origin": "scripted",
+  "note": "Written by examples/ask/eval/scripted_cassettes.py from the question that it answers. No model produced this file, and nothing in it was recorded from the API.",
+  "question": "How many orders did each restaurant take? Give the restaurant and the number of orders.",
+  "responses": [
+    {
+      "id": "msg_scripted_group-restaurants-orders_1",
+      "type": "message",
+      "role": "assistant",
+      "model": "scripted",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_scripted_group-restaurants-orders_1",
+          "name": "query",
+          "input": {
+            "sql": "SELECT restaurant_name, sum(orders) FROM gold.gold_daily_sales GROUP BY restaurant_name"
+          }
+        }
+      ],
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    },
+    {
+      "id": "msg_scripted_group-restaurants-orders_2",
+      "type": "message",
+      "role": "assistant",
+      "model": "scripted",
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"outcome\": \"answered\", \"answer\": \"Scripted: the rows of the reference SQL.\", \"sql\": \"SELECT restaurant_name, sum(orders) FROM gold.gold_daily_sales GROUP BY restaurant_name\", \"tables_used\": [], \"metrics_used\": [], \"assumptions\": [], \"missing\": \"\"}"
+        }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      }
+    }
+  ]
+}
