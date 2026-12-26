@@ -20,6 +20,7 @@ A modern, modular, and developer-friendly platform for local data engineering, a
 - [Monitoring](monitoring.md) watches the restaurant's orders against an SLA, tells a person once when a monitor changes state and again when it recovers, shows every pipeline on one screen, and looks every 15 minutes from cron or launchd.
 - [Reporting](reporting.md) turns the gold tables into reports, a page that opens with no server, a site of pages and a daily message in Slack that goes out once, and points to a local dashboard and to BI tools.
 - [Insights](insights.md) answers the questions that a data scientist is asked first on the restaurant's orders and app events, which are churn, retention, sessions, a funnel and replies. It builds a churn training set with a split that never moves, pins it, profiles it and opens it in a notebook.
+- [Ask](ask.md) puts a question to the restaurant's gold tables in words. It finds a table with no model, has Claude write the SQL, prints the SQL and the rows that LDP ran next to the answer, refuses a request to change data, shows what goes to the API, and scores the assistant on a set of questions. Its commands replay answers that a script wrote, so it needs no key.
 - [v0.1.1 hardening contract](design/v0_1_1.md): what each module does.
 - [Roadmap](roadmap.md) lists the milestones from 0.1.8 to 0.2.0 and what each one adds.
 
@@ -98,8 +99,8 @@ from new `ldp` subcommands (`ldp catalog test`, `ldp schema`, `ldp plan`, `ldp r
 | [Spark (experimental)](spark.md) | The Scala Spark job and the PySpark engine on the same catalog |
 
 Most have a demo. These are `make demo-robotics`, `make demo-agent`, `make demo-warehouse`,
-`make demo-orchestration`, `make demo-gold`, `make demo-monitor`, `make demo-bi`, `make demo-insights`, `make demo-spark` and `make demo-rest`. `make demo-all` runs them all.
-`demo-warehouse` and `demo-gold` need the `dbt` and `excel` extras, `demo-bi` needs the `dbt` extra, `demo-insights` needs the `duckdb` extra, and the two JVM demos need
+`make demo-orchestration`, `make demo-gold`, `make demo-monitor`, `make demo-bi`, `make demo-insights`, `make demo-ask`, `make demo-spark` and `make demo-rest`. `make demo-all` runs them all.
+`demo-warehouse` and `demo-gold` need the `dbt` and `excel` extras, `demo-bi` needs the `dbt` extra, `demo-insights` needs the `duckdb` extra, `demo-ask` needs the `dbt` and `excel` extras for the restaurant and otherwise uses the robots and the rides, and the two JVM demos need
 [scala-cli](https://scala-cli.virtuslab.org).
 
 ## 🏆 Issues to contribute on

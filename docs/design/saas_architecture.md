@@ -1885,10 +1885,17 @@ Milestones 0.1.4 Gold (#45), 0.1.6 BI (#106) and 0.1.7 Data Science; #89.
 
 ### Phase 5: scale (2029 onwards)
 
-Milestone 0.1.8 LLM (#59).
+Milestone 0.1.8 LLM (#59) ships the local version of the analyst in the open source package, so this phase
+builds the hosted one.
 
-- **The AI analyst:** text-to-SQL grounded in schemas, quality history and the ledger, executed
-  through `/v1/query` against pinned snapshots, plus semantic catalog search (#59).
+- **The AI analyst:** the local version is `ldp search`, `ldp ask` and `ldp ask-eval` from 0.1.8. `ldp search`
+  ranks the tables with BM25 over what they say about themselves, with no model, so it matches words and not
+  meanings. `ldp ask` has Claude write DuckDB SQL through the read-only tools of `ldp mcp`, grounded on the gold
+  contracts and the metrics, and `ldp ask-eval` scores it on a set of questions. The hosted analyst grounds on the
+  quality history and on the ledger of every commit by every engine, as far back as the plan keeps them, where the
+  local one reads the latest verdict of each table. It runs its queries through `/v1/query` in the data plane, and
+  adds semantic catalog search (#59). Its LLM tokens are the `llm_tokens` meter. A local `ldp ask` prints its tokens and LDP bills nothing for
+  them, because Anthropic bills the person who runs it.
 - **Iceberg format:** v3 by default where every writing engine supports it; v4 single-file commits.
 - **Platform:** multi-region cells, and a marketplace for connectors and checks on the registry SDK.
 - **Hedges:** column-level lineage through SQL parsing, and a DuckLake read connector if mid-market

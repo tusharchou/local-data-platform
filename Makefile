@@ -21,6 +21,9 @@ ROBOTICS_ARGS ?=
 WAREHOUSE_DIR ?= $(DEMO_DIR)/restaurant
 WAREHOUSE_HINT := pip install "local-data-platform[dbt,excel]"
 DBT_HINT := pip install "local-data-platform[dbt]"
+# Who answers the questions of demo-ask: auto asks the model when the anthropic package is installed and there are
+# credentials, and replays the scripted cassettes otherwise, replay never asks, and live asks or stops.
+ASK_MODE ?= auto
 # The restaurant example's churn notebook, and the extra it needs (marimo and Altair).
 CHURN_NOTEBOOK ?= examples/restaurant/notebooks/churn.py
 NOTEBOOK_HINT := pip install "local-data-platform[notebook]"
@@ -39,7 +42,7 @@ REST_DIR     ?= $(DEMO_DIR)/rest
 REST_CONFIG  ?= $(REST_DIR)/rides_rest.json
 
 .PHONY: help all install lint test demo build smoke docs serve-docs generate-docs clean \
-	demo-robotics demo-agent demo-warehouse demo-orchestration demo-gold demo-monitor demo-bi demo-insights demo-spark demo-rest demo-all spark-test rest-test \
+	demo-robotics demo-agent demo-ask demo-warehouse demo-orchestration demo-gold demo-monitor demo-bi demo-insights demo-spark demo-rest demo-all spark-test rest-test \
 	dbt-test notebook notebook-ipynb \
 	check-scala-cli
 
@@ -53,6 +56,10 @@ help:
 	@echo "  demo-robotics  Run the robot-episode example into ./$(ROBOTICS_DIR) (ROBOTICS_ARGS=--spark adds its"
 	@echo "                 Scala Spark aggregate)"
 	@echo "  demo-agent     Start the read-only MCP server on the demo table and run a scripted agent client"
+	@echo "  demo-ask       Build the lakes into ./$(DEMO_DIR) (the rides, the robots and, when dbt and the Excel reader are installed, the"
+	@echo "                 restaurant gold layer), find a table, ask three questions and replay the evaluation questions about those"
+	@echo "                 lakes. With the llm extra and a key, a token or an ant sign-in it asks the model, and otherwise it replays"
+	@echo "                 scripted answers and says so on each. ASK_MODE=replay|live forces one of the two (the default is auto)"
 	@echo "  demo-warehouse Run the restaurant example's warehouse layer into ./$(WAREHOUSE_DIR): Excel and CSV to"
 	@echo "                 Iceberg, dbt models with tests, churn by month (needs the dbt and excel extras)"
 	@echo "  demo-orchestration Run the restaurant example's orchestration layer into ./$(WAREHOUSE_DIR): a nightly"
@@ -77,9 +84,9 @@ help:
 	@echo "                 (needs scala-cli)"
 	@echo "  demo-rest      Start the Iceberg REST catalog fixture ($(REST_FIXTURE)) on port $(REST_PORT), run a"
 	@echo "                 REST-backed demo config against it, then stop it (needs scala-cli)"
-	@echo "  demo-all       demo, demo-robotics, demo-agent, demo-orchestration, demo-monitor and demo-insights, plus demo-warehouse and demo-gold when"
+	@echo "  demo-all       demo, demo-robotics, demo-agent, demo-ask, demo-orchestration, demo-monitor and demo-insights, plus demo-warehouse and demo-gold when"
 	@echo "                 dbt and the Excel reader are installed, demo-bi when dbt is installed, and demo-spark and demo-rest when"
-	@echo "                 scala-cli is found"
+	@echo "                 scala-cli is found. demo-ask is always replayed, so a key in the environment is never used"
 	@echo "  spark-test     Run the opt-in Spark integration tests (LDP_RUN_SPARK=1 pytest -m spark)"
 	@echo "  rest-test      Run the opt-in REST catalog integration tests (LDP_RUN_REST=1 pytest -m rest)"
 	@echo "  dbt-test       Run the tests that need the dbt extra (pytest -m dbt; offline, install .[dev,dbt] first)"
@@ -138,6 +145,22 @@ demo-robotics: $(DEMO_CONFIG)
 
 demo-agent: $(DEMO_CONFIG)
 	$(PY) examples/agent_client.py --config $(DEMO_CONFIG)
+
+# The restaurant example's gold layer needs the dbt and excel extras. Without them the demo asks about the robots and the
+# rides, and says so. It builds the robots, and the restaurant gold layer when it can, every time, because the layers of
+# the restaurant example each clear the folder, and what is in $(WAREHOUSE_DIR) could be another layer's. The rides are
+# built when $(DEMO_CONFIG) is not there. The three questions are answered from the files in examples/ask/demo/cassettes,
+# which a script wrote, when there is no anthropic package or no credentials, and each of them says that no model was
+# called. With both, and ASK_MODE=auto, they go to the model. The score at the end is a replay.
+demo-ask: $(DEMO_CONFIG)
+	$(MAKE) demo-robotics
+	@if $(PY) -c "import dbt.cli.main, dbt.adapters.duckdb, openpyxl" 2>/dev/null; then \
+		$(MAKE) demo-gold && \
+		$(PY) examples/ask/demo/run.py --rides $(DEMO_CONFIG) --robotics $(ROBOTICS_DIR) --restaurant $(WAREHOUSE_DIR) --mode $(ASK_MODE); \
+	else \
+		echo '--> Skipping the restaurant lake: the dbt and excel extras are not installed, so the demo uses the robots and the rides. Install them: $(WAREHOUSE_HINT)'; \
+		$(PY) examples/ask/demo/run.py --rides $(DEMO_CONFIG) --robotics $(ROBOTICS_DIR) --mode $(ASK_MODE); \
+	fi
 
 # The restaurant example needs the dbt and excel extras. Without them run.py prints the install command and exits 1.
 demo-warehouse: $(DEMO_CONFIG)
@@ -243,6 +266,7 @@ demo-all:
 	else \
 		echo '--> Skipping demo-warehouse and demo-gold: the dbt and excel extras are not installed. Install them: $(WAREHOUSE_HINT)'; \
 	fi
+	$(MAKE) demo-ask ASK_MODE=replay
 	$(MAKE) demo-orchestration
 	$(MAKE) demo-monitor
 	@if $(PY) -c "import dbt.cli.main, dbt.adapters.duckdb" 2>/dev/null; then \

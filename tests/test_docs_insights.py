@@ -752,7 +752,7 @@ def test_the_page_is_in_the_nav_the_readme_the_index_the_quickstart_and_the_exam
     design = nav.split("  - Design:", 1)[1].split("\n  - Roadmap:", 1)[0].splitlines()
 
     assert names[names.index("dashboard.md") + 1] == "insights.md"  # after the pages on reports and what shows them
-    assert names[names.index("insights.md") + 1] == "airflow.md"
+    assert names[names.index("insights.md") + 1] == "ask.md"  # the guide of the next milestone follows it
     assert names.index("reporting.md") < names.index("insights.md")
     assert design[-1].split(":")[-1].strip() == "design/v0_1_7.md"
     assert "docs/insights.md" in (REPO_ROOT / "README.md").read_text()

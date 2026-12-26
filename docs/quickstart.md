@@ -247,7 +247,9 @@ their own `ldp` subcommands (`ldp --help` lists them).
   orders watched through a late table, a short batch, a new column and a revenue drop, with alerts), `make demo-bi`
   (two reports of the gold tables built into a site, and a daily message sent to a stub of Slack, needs the `dbt`
   extra), `make demo-insights` (churn, retention, sessions, a funnel and a pinned churn training set from the
-  orders and the app events, needs the `duckdb` extra), and, with [scala-cli](https://scala-cli.virtuslab.org)
+  orders and the app events, needs the `duckdb` extra), `make demo-ask` (a table found, three questions asked in
+  words, a DELETE refused, and the assistant scored, answered from scripted cassettes when there is no key, see the [ask guide](ask.md)), and, with
+  [scala-cli](https://scala-cli.virtuslab.org)
   installed, `make demo-spark` and `make demo-rest`.
 - Run the real-world examples in
   [`examples/`](https://github.com/tusharchou/local-data-platform/tree/main/examples): NEAR

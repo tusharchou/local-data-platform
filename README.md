@@ -95,9 +95,10 @@ More demos, each one a `make` target (see [Development](#development)):
 | `make demo-monitor` | The restaurant's orders watched through five nights: a late table, a short batch, a new column and a revenue drop raise alerts, a fresh night resolves them, and `ldp status` shows every pipeline on one screen (the revenue step runs when the `dbt` extra is installed) |
 | `make demo-bi` | The restaurant's gold tables turned into two reports. They are checked and built into a site that opens with no network, the daily one is sent to a stub of Slack on 127.0.0.1 and sent again, which is skipped, and a DuckDB file is written for BI tools (needs the `dbt` extra) |
 | `make demo-insights` | The restaurant's orders and three days of app events turned into churn, retention, sessions, a funnel and replies, with the churn training set pinned and exported as a CSV file for a model. It needs the `duckdb` extra, no dbt, and opens no connection |
+| `make demo-ask` | A table found with `ldp search`, then three questions asked with `ldp ask`, about the restaurant's gold tables, or about the robots and the rides when the `dbt` and `excel` extras are not installed. In the replayed answers one is a metric, one is a query that fails and is corrected, and one is a DELETE that the guard refuses. The assistant is scored with `ldp ask-eval --replay`. With no key or no `anthropic` package it answers from scripted cassettes and says so on every answer (calling the model needs the `llm` extra and credentials) |
 | `make demo-spark` | The Scala Spark job reading the demo table and writing an aggregate that pyiceberg reads back (needs scala-cli) |
 | `make demo-rest` | The demo config against an Iceberg REST catalog started locally on scala-cli's JVM: `ldp catalog test`, two runs, the snapshots and a query (needs scala-cli) |
-| `make demo-all` | All of them; `demo-warehouse` and `demo-gold` are skipped when dbt or the Excel reader isn't installed, `demo-bi` when dbt isn't, and the two JVM demos when scala-cli isn't. `demo-insights` always runs, because it needs only the `duckdb` extra |
+| `make demo-all` | All of them; `demo-warehouse` and `demo-gold` are skipped when dbt or the Excel reader isn't installed, `demo-bi` when dbt isn't, and the two JVM demos when scala-cli isn't. `demo-insights` always runs, because it needs only the `duckdb` extra, and so does `demo-ask`, which runs in replay mode there, so that a key in your environment is never used |
 
 ### Extras
 
@@ -2020,6 +2021,18 @@ make demo-insights     # six insights over the orders and the app events, a pinn
 - `make demo-insights` runs `examples/restaurant/run.py --layer insights`. It loads the orders to the end of July and the app events of 1 to 3 August as three windows with `ldp backfill`, asks for one of the days again, which is skipped, runs the six insights, reads two answers with `ldp query`, pins the train and the test split of the churn training set, and exports the train split as a CSV file. It needs the `duckdb` extra, no dbt and no Excel reader, and it opens no connection. The work folder `ldp_demo/restaurant` is the project that `make notebook` opens next.
 - The commands are described above, under [Insights from a template](#insights-from-a-template), [Client events as a source](#client-events-as-a-source) and [Reproducible datasets and robotics](#reproducible-datasets-and-robotics), and `ldp profile` is in [Use it from the command line](#use-it-from-the-command-line). The [contract](docs/design/v0_1_7.md) says what each part does in the code.
 
+## Ask your lake
+
+A person who owns a question and not the SQL can put it to the gold tables in words. `ldp search` finds the table that says the most about some words, with no model and no network. `ldp ask` gives the question to Claude, which reads the tables through the read-only tools of `ldp mcp`, writes SQL, and corrects it when DuckDB refuses it. Then LDP runs the SQL of the answer itself and prints that SQL and its rows next to the words, so the answer can be checked against the rows. The model is told to prefer a metric that `metrics.json` defines to SQL of its own, the guard refuses a request to change data, and `ldp ask-eval` scores the assistant on a set of questions by execution accuracy.
+
+```bash
+make demo-ask     # a table found, three questions asked, a DELETE refused, the assistant scored, and scripted answers with no key
+```
+
+- The [ask guide](docs/ask.md) walks through it on the restaurant example, command by command, from finding a table to a metric question, a query that fails and is corrected, a refused change, what goes to the API and what `--no-rows` keeps back, the transcript and the audit log, what a run costs, and the score on an evaluation set. It says plainly that no model has been scored yet, so there is no baseline, and the tests run its commands offline.
+- `make demo-ask` runs `examples/ask/demo/run.py` after it builds the lakes. It runs `ldp demo` when `ldp_demo/rides.json` is missing, the robot example into `ldp_demo/robotics` and the gold layer of the restaurant example, then `ldp search` and `ldp ask` on three questions, then `ldp ask-eval --replay`. It prints the SQL that each attempt tried, the rows that LDP ran, and a check that the snapshots of the table are the same after the refused DELETE. Without the `dbt` and `excel` extras it prints a skip line and uses the rides and the robots. With no `anthropic` package, or with none of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and an `ant` sign-in, it answers from the scripted cassettes in `examples/ask/demo/cassettes` and prints `replayed, no model was called` on each question. A script wrote those files and no model did, so they show the commands and say nothing about how well a model answers. With the `llm` extra and credentials it asks Claude, which costs money, and `make demo-ask ASK_MODE=replay` never does. The score at the end is always a replay.
+- The commands are described above, under [Find a table](#find-a-table) and [Ask a question](#ask-a-question), and the tools that the model has are in the [agents guide](docs/agents.md).
+
 ## MCP server for agents
 
 `local_data_platform.mcp_server` serves your tables to an AI agent over the Model Context Protocol,
@@ -2204,12 +2217,13 @@ make install      # create .venv and install the package with the dev and docs e
 make lint         # flake8
 make test         # pytest, offline: the Spark and REST integration tests skip
 make demo         # run the demo into ./ldp_demo
-make demo-all     # every demo; demo-warehouse and demo-gold need the dbt and excel extras, demo-bi needs dbt, demo-insights needs duckdb, demo-spark and demo-rest need scala-cli
+make demo-all     # every demo; demo-warehouse and demo-gold need the dbt and excel extras, demo-bi needs dbt, demo-insights needs duckdb, demo-ask runs in replay mode, demo-spark and demo-rest need scala-cli
 make demo-orchestration   # the restaurant's nightly workflow, a backfill and a scheduler tick
 make demo-gold    # the restaurant data mart: a blocked batch, gold tables, a release, a metric and files for people
 make demo-monitor # the restaurant's orders watched through a late table, a short batch, a new column and a revenue drop
 make demo-bi      # two reports on the gold tables, a site, and a daily message sent twice to a stub of Slack
 make demo-insights    # churn, retention, sessions, a funnel and replies, and a pinned churn training set exported as a CSV file
+make demo-ask     # search, three questions asked with ldp ask, a refused DELETE and the evaluation set (ASK_MODE=replay|live)
 make notebook     # the restaurant's churn notebook in the marimo editor (needs the notebook extra)
 make notebook-ipynb   # a Jupyter copy of it in the work folder (needs the notebook extra and nbformat)
 make spark-test   # opt-in Spark integration tests (LDP_RUN_SPARK=1, scala-cli)
@@ -2257,8 +2271,8 @@ in each release, and the [contributing guide](docs/contributing.md) to get invol
   with no rows, leaves the models before it published. A model published with an upsert that gains or loses
   a column needs one `ldp run CONFIG --mode overwrite`.
 - **The restaurant example is in the repo, not in the package.** `pip install` does not include
-  `examples/`, so the warehousing, orchestration, monitoring, reporting and insights guides and `make demo-warehouse`, `make demo-orchestration`,
-  `make demo-gold`, `make demo-monitor`, `make demo-bi` and `make demo-insights` need a clone.
+  `examples/`, so the warehousing, orchestration, monitoring, reporting, insights and ask guides and `make demo-warehouse`, `make demo-orchestration`,
+  `make demo-gold`, `make demo-monitor`, `make demo-bi`, `make demo-insights` and `make demo-ask` need a clone.
 - **Tasks run one at a time.** A workflow runs its tasks in order and a backfill its windows in order, which also
   respects DuckDB's single writer. There are no parallel tasks.
 - **The scheduler is a tick, not a daemon.** `ldp schedule tick` has to be called by cron or launchd, and there is no
