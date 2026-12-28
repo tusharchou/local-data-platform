@@ -6,7 +6,69 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-Work towards 0.1.8 LLM, see `docs/roadmap.md`.
+Work towards 0.1.8 LLM, see `docs/roadmap.md`. A person who owns a question and not the SQL can put it to the gold
+tables in words. `ldp search` finds the table that says the most about some words, with no model, no network and no
+extra. `ldp ask` gives a question to Claude, which reads the tables through the read-only tools of `ldp mcp`, writes SQL
+and corrects it when DuckDB refuses it. Then LDP runs the SQL of the answer itself and prints the SQL and its rows next
+to the words. `ldp ask-eval` scores the assistant on a set of questions by execution accuracy. The `anthropic` package
+is installed only by the new `llm` extra. The guide is `docs/ask.md`, and `make demo-ask` runs the example, from answers
+that a script wrote when there is no key. No model has been scored yet, so there is no baseline, and the cassettes in
+`examples/ask` were written by scripts and none was recorded from a model.
+
+### Added
+
+- A failed query says how to correct it (#192). The `query` tool of `ldp mcp` kept the first line of what DuckDB wrote.
+  A failed query now also has a `hint`, which is what DuckDB writes after that line, such as a name that it suggests or
+  the candidate columns of a misspelled column, and a `context`, which quotes the SQL with a caret under the place. A
+  hint is cut at 1000 characters and a context at 500, at the end of a line when one fits. DuckDB suggests from the catalog of the sandbox,
+  so a table that is not allowed is never named. `docs/agents.md` has a section A failed query.
+- Catalog search (#193). `ldp search WORDS` and the `search_catalog` tool of `ldp mcp` rank the tables for some words or a
+  whole question and say why each one came up. A table is read by its name, description, owner, layer and grain and by
+  the name and description of each of its columns, as `ldp run` and `ldp gold sync` wrote them into the Iceberg table.
+  The words are ranked with BM25 from the standard library, so the search needs no model, no network and no extra, it
+  reads table metadata and no row, and it matches words and not meanings.
+- Search of the rows of a table (#194). `ldp search --table NAME` and `search(query, table=..., config=...)` read the text
+  columns of a table at its current snapshot and rank its rows for some words. DuckDB's `fts` extension does it when it
+  is installed and a BM25F in the standard library does it when it is not, and nothing is ever downloaded. The
+  restaurants and the menu items of the restaurant example now have a `description` column, which this search reads
+  with their other text columns.
+- `ldp ask` (#195, #197). `ldp ask QUESTION` and `ask()` give a model seven of the ten tools of `ldp mcp`, or six with `--no-rows`, which leaves out `sample_rows`, and run
+  each call that it makes through `LakeTools.call`, so the statement guard, the sandbox, the allowlist, the row cap, the timeout and
+  the audit apply as they do for `ldp mcp`. LDP then runs the SQL of the answer, or its metric query, itself and prints
+  the SQL, the rows of its own run and the answer. The tables are read at the snapshots of the current release, or as
+  they are now with `--live`. `--no-rows` sends no cell value to the model, `--record` saves the responses of a model as
+  a cassette and `--replay` answers from one with no key, no network and no `anthropic` package. A run writes a
+  transcript to `<warehouse>/.ldp/ask/`. The default model is `claude-opus-5-5` at effort `medium`.
+- Grounding on the gold contracts (#196). `ldp ask` puts a context pack at the start of its first message, one block for
+  each table that it serves, the gold tables first, with the description, layer, owner, grain, primary key, columns,
+  metrics, join keys, accepted values and latest quality verdict of the table. `--layers` names the layers to serve,
+  `gold,silver` by default, and a table that has no layer is served too. `--context-tokens` caps the pack, at 20000
+  tokens by default, which it estimates as the bytes over 3. `ldp search` and `search_catalog` list the gold tables before the
+  silver and bronze ones.
+- `ldp ask-eval` (#198). `ldp ask-eval QUESTIONS.jsonl` scores `ldp ask` on a set of questions by execution accuracy and
+  reports the accuracy, the accuracy on the first try, how often a question with a failed query was right in the end, the
+  attempts, the tokens, the estimated cost and the latency, with `--live`, `--record` and `--replay`.
+  `examples/ask/eval` holds 55 questions, 54 about the rides, the robot episodes and the restaurant and one that asks to
+  read a file, and cassettes that a script wrote, so no model produced them and a replay scores 55 of 55 by construction.
+- `make demo-ask` and the ask guide (#199). `make demo-ask` builds what it asks about, which is the rides when
+  `ldp_demo/rides.json` is missing, the robot episodes and, when the `dbt` and `excel` extras are installed, the
+  restaurant gold layer. It finds a table with `ldp search`, asks three questions with `ldp ask`, which are a metric, a
+  query that fails and is corrected, and a DELETE that the guard refuses, as the scripted answers play them, and
+  replays the questions of the evaluation set about those lakes. With no `anthropic` package or no credentials it
+  answers from the cassettes in `examples/ask/demo/cassettes`, which a script wrote, and prints
+  `replayed, no model was called` on each question. `ASK_MODE=replay` never calls a model, and `make demo-all`
+  runs the demo that way. `docs/ask.md` walks through the same commands on the restaurant example, and
+  `tests/test_docs_ask.py` runs them offline. `docs/design/saas_architecture.md` now says that the local analyst ships
+  in 0.1.8 and that its Phase 5 builds the hosted one.
+
+### Changed
+
+- `DuckDBSandbox.tables_in` reads a table name in any case, as DuckDB does, and finds a table by its pinned view (#195). A
+  report query that names a table in capitals now lists that table among the tables that it read, where it listed none.
+- A table that declares no layer takes its layer from the start of its name (#196). After the layer of its config, its
+  `ldp.layer` and a namespace called `bronze`, `silver` or `gold`, a name that starts with `bronze_`, `silver_` or
+  `gold_` now tells the layer, so `list_tables`, `describe_table`, `ldp mcp --layer`, `ldp search` and the context of
+  `ldp ask` report a table that is called `gold_orders` as a gold table. `ldp gold list` decides the layer as before.
 
 ## [0.1.7] - 2026-12-10
 

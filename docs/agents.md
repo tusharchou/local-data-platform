@@ -527,7 +527,8 @@ of the table, and the other two because no question needs them. `ldp ask` runs e
 The guard, the sandbox, the allowlist, the row cap, the timeout and the audit are the ones above, and nothing there is
 switched off or loosened. Its records start with `ask.`, and the run that `ldp` makes of the answer starts with
 `ask.rerun.`. See [Ask a question](https://github.com/tusharchou/local-data-platform#ask-a-question) for what the model
-is sent and what `--no-rows` keeps back.
+is sent and what `--no-rows` keeps back, and the [ask guide](ask.md) for a walk through it on the restaurant example,
+which replays scripted answers and needs no key.
 
 `ldp ask` does not serve every table. It serves the tables of the gold and silver layers and the tables that have no
 layer, with `LakeTools.from_sources(..., layers="gold,silver")`, so a bronze table is read only when `--layers` names
