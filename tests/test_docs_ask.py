@@ -231,9 +231,8 @@ def test_the_changelog_lists_the_milestone():
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text()
     # under Unreleased until the release pull request, and under its own version after it
     section_of_milestone = changelog.split("0.1.8 LLM", 1)[1].split("\n## [", 1)[0]
-    manifest = json.loads((EVAL / "cassettes" / "manifest.json").read_text())
 
-    # the pull requests of the milestone, and this one, which could not name itself before it was opened
+    # the pull requests of the milestone, the last of which could not name itself before it was opened
     for number in range(192, 200):
         assert re.search(rf"#{number}[,)]", section_of_milestone), number
     for words in ("`hint`", "`context`", "`search_catalog`", "BM25", "ldp search --table", "ldp ask QUESTION",
@@ -241,9 +240,18 @@ def test_the_changelog_lists_the_milestone():
                   "ldp ask-eval", "55 of 55", "make demo-ask", "ASK_MODE=replay", "docs/ask.md",
                   "tests/test_docs_ask.py", "saas_architecture.md", "### Added", "### Changed"):
         assert words in section_of_milestone, words
-    assert "### Fixed" not in section_of_milestone  # nothing of the milestone was released, so nothing in it was fixed
-    # the changelog says that there is no baseline for as long as there is none, and not after a model is recorded
-    assert ("No model has been scored yet" in section_of_milestone) == (manifest["origin"] == "scripted")
+    # #197 fixed an item that was not released, so it is in the entry of #195 and is not listed as a fix
+    assert "### Fixed" not in section_of_milestone
+    # what 0.1.8 shipped, which stays true after a model is recorded, and a later section says that one was. The
+    # sentence of the guide about the baseline has its own test of the manifest, above.
+    assert "No model has been scored yet" in section_of_milestone
+
+
+def test_issue_59_is_shown_as_done_on_the_issues_page():
+    issues = (REPO_ROOT / "docs" / "user_issues.md").read_text()
+    card = next(card for card in issues.split("\n---\ntags:") if '/issues/59"' in card)
+
+    assert "*Status: Done | Theme: General*" in card and "  - Status - Done" in card
 
 
 def test_the_agents_guide_lists_search_catalog_and_the_hint_of_a_failed_query_and_the_saas_page_points_at_0_1_8():

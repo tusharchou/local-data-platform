@@ -22,7 +22,18 @@ A modern, modular, and developer-friendly platform for local data engineering, a
 - [Insights](insights.md) answers the questions that a data scientist is asked first on the restaurant's orders and app events, which are churn, retention, sessions, a funnel and replies. It builds a churn training set with a split that never moves, pins it, profiles it and opens it in a notebook.
 - [Ask](ask.md) puts a question to the restaurant's gold tables in words. It finds a table with no model, has Claude write the SQL, prints the SQL and the rows that LDP ran next to the answer, refuses a request to change data, shows what goes to the API, and scores the assistant on a set of questions. Its commands replay answers that a script wrote, so it needs no key.
 - [v0.1.1 hardening contract](design/v0_1_1.md): what each module does.
-- [Roadmap](roadmap.md) lists the milestones from 0.1.8 to 0.2.0 and what each one adds.
+- [Roadmap](roadmap.md) lists the milestones from 0.1.9 to 0.2.0 and what each one adds.
+
+## New in 0.1.8
+
+0.1.8 adds questions in words. `ldp search` ranks the tables of a lake for some words, with no model and no network,
+and `ldp search --table` ranks the rows of one table. `ldp ask` gives a question to Claude, which reads the tables
+through the read-only tools of `ldp mcp`, writes SQL and corrects it when DuckDB refuses it. LDP then runs the SQL of
+the answer itself and prints the SQL, its rows and the answer. A request to change data is refused by the guard, and
+`--no-rows` keeps the values of the rows from the model. `ldp ask-eval` scores the assistant on a set of questions by
+execution accuracy, and the `anthropic` package comes only with the new `llm` extra. The [ask guide](ask.md) walks
+through it on the restaurant example. Its commands replay answers that a script wrote and so need no key, except the
+two that ask a model for real, and `make demo-ask` runs the example in one command.
 
 ## New in 0.1.7
 

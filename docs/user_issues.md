@@ -53,11 +53,11 @@ tags:
 
 ---
 tags:
-  - Status - Planned
+  - Status - Done
   - Theme - General
 ---
 ### <a href="https://github.com/tusharchou/local-data-platform/issues/59" target="_blank">#59 - 0.1.8 Query this catalog through prompt </a>
-*Status: Planned | Theme: General*
+*Status: Done | Theme: General*
 
 > # Feature Request: Catalog Search ## 4W1Hs **Who**: any business with listings need to expose search for user to quickly find the vendor **What**: a e...
 

@@ -6,14 +6,19 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
-Work towards 0.1.8 LLM, see `docs/roadmap.md`. A person who owns a question and not the SQL can put it to the gold
+Work towards 0.1.9 Launch Documentation, see `docs/roadmap.md`.
+
+## [0.1.8] - 2026-12-28
+
+Milestone 0.1.8 LLM, see `docs/roadmap.md`. A person who owns a question and not the SQL can put it to the gold
 tables in words. `ldp search` finds the table that says the most about some words, with no model, no network and no
 extra. `ldp ask` gives a question to Claude, which reads the tables through the read-only tools of `ldp mcp`, writes SQL
 and corrects it when DuckDB refuses it. Then LDP runs the SQL of the answer itself and prints the SQL and its rows next
 to the words. `ldp ask-eval` scores the assistant on a set of questions by execution accuracy. The `anthropic` package
 is installed only by the new `llm` extra. The guide is `docs/ask.md`, and `make demo-ask` runs the example, from answers
 that a script wrote when there is no key. No model has been scored yet, so there is no baseline, and the cassettes in
-`examples/ask` were written by scripts and none was recorded from a model.
+`examples/ask` were written by scripts and none was recorded from a model. The release tag for this version is
+`v0.1.8`.
 
 ### Added
 
