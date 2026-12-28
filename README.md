@@ -10,7 +10,13 @@ It's for learning how a lakehouse works, for building and testing pipelines loca
 for cloud infrastructure, and for giving agents and notebooks safe, reproducible access to the
 tables you build.
 
-> **Status.** This is version 0.1.7, the Data Science Insights milestone. It adds insights, which are
+> **Status.** This is version 0.1.8, the LLM milestone. It adds `ldp search`, which ranks the tables of
+> a lake for some words with no model and no network, `ldp search --table` for the rows of one table,
+> `ldp ask`, which gives a question to Claude and prints the SQL and the rows that LDP itself ran next
+> to the answer, `ldp ask-eval`, which scores it by execution accuracy, the `search_catalog` tool and a
+> `hint` and a `context` on a failed query of `ldp mcp`, and the `llm` extra, which installs the
+> `anthropic` package (see [Find a table](#find-a-table) and [Ask your lake](#ask-your-lake)), with a
+> [guide](docs/ask.md). Version 0.1.7 added insights, which are
 > dataset configs that name a SQL template and that `ldp run` writes as gold tables with a contract and
 > quality checks, seven templates that cover activity, churn, cohort retention, sessions, a funnel, reply
 > rates and a churn training set, `ldp insights list`, `show` and `render`, a `JSONL` source for the
@@ -50,7 +56,7 @@ tables you build.
 `ldp` needs Python 3.12 or newer. Install it from PyPI, preferably in a virtual environment:
 
 ```bash
-pip install "local-data-platform[duckdb]>=0.1.7"
+pip install "local-data-platform[duckdb]>=0.1.8"
 
 ldp demo --workdir ldp_demo
 ```
@@ -2308,6 +2314,14 @@ in each release, and the [contributing guide](docs/contributing.md) to get invol
 - **The tests of `ldp ask` do not call a model.** They replay responses that were written by hand and run the SDK against
   a server on localhost, so they show that the loop, the guard and the printing work and say nothing about how often a
   model answers a question right.
+- **`ldp search` matches words and not meanings.** It ranks a table by the words in its name, description, owner, layer,
+  grain and columns, so a question that uses other words than the table does can miss it, and `--table` matches the
+  words in the text columns of a table and in no other column.
+- **One question is one run.** The model does not remember the question before, so put what a question needs into the
+  question.
+- **The tables have to say what they mean.** The model starts from the descriptions, owners, grains and metrics that the
+  tables carry, and a table that says nothing is read by its column names, so a model guesses more. The
+  [ask guide](docs/ask.md) lists what else `ldp ask` cannot do.
 - **An insight is a table that a run makes again.** It reads all of its input and overwrites its table, so it is as
   fresh as its last run. Churn, retention and the training set leave out the latest period, and the other templates mark
   it as not complete.
@@ -2321,12 +2335,11 @@ in each release, and the [contributing guide](docs/contributing.md) to get invol
 ## Roadmap
 
 From 0.1.1 on, the package version equals the milestone number. Each milestone adds the next layer
-of a data platform, and every layer runs on a laptop first. 0.1.7 Data Science Insights is released, and the
-milestones after it are in this table.
+of a data platform, and every layer runs on a laptop first. 0.1.8 LLM is released, and the milestones after it
+are in this table.
 
 | Version | Milestone | What it adds |
 |---|---|---|
-| 0.1.8 | LLM | Catalog search and `ldp ask`, text to SQL that corrects itself |
 | 0.1.9 | Launch Documentation | The Learn path, generated reference pages, onboarding and contributor setup |
 | 0.2.0 | Cloud Integration | Profiles, cloud catalogs and storage, Snowflake and one container image |
 
