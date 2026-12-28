@@ -425,7 +425,8 @@ def build_parser(*, module_commands: bool = True) -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog=PROG, parents=[common],
-        description="local-data-platform: a local Iceberg lakehouse driven by JSON dataset configs.",
+        description="local-data-platform: a full data platform in a box that runs on your laptop, driven by JSON "
+                    "dataset configs.",
         epilog="Exit status is 0 on success, 1 on error, 2 when ldp monitor finds an SLA breach and 3 when a data gate "
                "held a run back.",
     )

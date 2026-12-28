@@ -1,4 +1,5 @@
 site_name: local-data-platform
+site_description: A full data platform in a box that runs on your laptop, with your data in Apache Iceberg tables.
 site_author: Local Data Platform core team
 copyright: 2024, Local Data Platform core team
 
@@ -38,31 +39,11 @@ nav:
       - "v0.1.7 insights contract": design/v0_1_7.md
   - Roadmap: roadmap.md
   - API Docs: api.md
-  - "About LDP": wiki/VISION.md
-  - Business Solution:
-      - Business Problem: wiki/business/PROPOSAL.md
-      - Agentic Marketing Analyser: wiki/business/MARKETING_DATA_ANALYSIS.md
-      - "Photo Management": wiki/usecases/PHOTO_MANAGEMENT.md
-  - "Conceptual Workflow":
-      - "Photo Management": wiki/workflow/PHOTO_MANAGEMENT.md
-  - Features:
-      - Library:
-          - "Base": wiki/library/BASE.md
-          - "Exceptions": wiki/library/EXCEPTION.md
-          - "Test": wiki/library/TEST.md
-      - Development:
-          - "Github": wiki/GITHUB.md
-
+  - About: about.md
   - Contribute Now:
       - "Contributing Guide": contributing.md
-      - "How To Contribute": wiki/plan/ISSUES.md
-  - Project Wiki:
-      - Overview: wiki/PROJECT_OVERVIEW.md
-      - Problem Statement: wiki/PROBLEM_STATEMENT.md
-      - Technical Specs: wiki/TECHNICAL_SPECIFICATIONS.md
-      - Project Structure: wiki/PROJECT_STRUCTURE.md
-      - Development Process: wiki/DEVELOPMENT.md
-
+      - "Development setup": development.md
+      - "Open issues": user_issues.md
 
 theme:
   name: material
@@ -117,3 +98,8 @@ plugins:
             show_source: true
             filters:
               - "!^local_data_platform\\.real_world_use_cases"
+
+# A page that is not in the nav is an error, so the strict build of `make docs` fails on it.
+validation:
+  nav:
+    omitted_files: warn

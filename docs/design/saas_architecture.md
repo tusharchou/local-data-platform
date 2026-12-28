@@ -188,8 +188,8 @@ The free tier covers 25 tables."
 ### 2.4 Who we say no to (or serve for free)
 
 **Single-analyst SMBs.** This covers the Sheets sync (#106), the restaurant data mart (#97), and the
-"personal data mastery" audience in `docs/wiki/VISION.md`. They get OSS templates and Cloud Free as
-top of funnel, not as a revenue base.
+"personal data mastery" audience of the vision page that `docs/about.md` replaced. They get OSS
+templates and Cloud Free as top of funnel, not as a revenue base.
 
 - The research found no billion-dollar outcome among "data stack in a box" companies: Mozart raised
   a $15M Series A ([reported](https://techcrunch.com/2022/04/27/mozart-data-raises-15m-to-help-startups-spin-up-a-data-stack/)),
@@ -1636,7 +1636,7 @@ We never steer by downloads.
 
 **What we will not do:**
 
-- sell SMB services (the "Talk to Us" agency in `docs/wiki/business/PROPOSAL.md`);
+- sell SMB services (the "Talk to Us" agency of the business proposal page that 0.1.9 deleted);
 - gate correctness;
 - build a table format or a catalog;
 - price per row;
@@ -1684,7 +1684,7 @@ The last commit is `09755aa` from 2025-07-27.
   Python 3.12 and 3.13;
 - `make smoke` is green;
 - there are no import errors;
-- the #29 positioning decision is written into `VISION.md`.
+- the #29 positioning decision is written into `docs/about.md`.
 
 ### Phase 0.5: demand test (6 weeks, in parallel, to 2026-11-18)
 

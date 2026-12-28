@@ -1,14 +1,19 @@
 # Local Data Platform
 
-**local-data-platform** (`ldp`) is a Python library for running an Apache Iceberg lakehouse on your
-laptop, and for taking the same pipelines to a shared catalog and object storage when you need to.
-You describe a dataset in a JSON config, and `ldp` loads it into an Iceberg table, runs data quality
-checks before the write, and lets you query the table with DuckDB SQL and read earlier snapshots.
-The default setup needs no server and no cloud account.
+Local Data Platform is a full data platform in a box. It covers the layers that data passes through
+inside a company, from storing and modelling the data to running it on a schedule, serving trusted
+gold tables, watching them, reporting on them, analysing them and answering questions about them in
+plain English. Apart from the model that answers those questions, it runs on a laptop with no server
+to install, the default setup needs no cloud account, and a pipeline config can name a shared
+catalog and object storage when you need them.
 
-It's for learning how a lakehouse works, for building and testing pipelines locally before you pay
-for cloud infrastructure, and for giving agents and notebooks safe, reproducible access to the
-tables you build.
+**local-data-platform** (`ldp`) is the Python library and the command line of the platform. You describe a dataset
+in a JSON config, and `ldp` loads it into an Iceberg table, runs data quality checks before the write, and
+lets you query the table with DuckDB SQL and read earlier snapshots.
+
+It's for a small business that wants numbers it can trust without renting a cloud warehouse, for
+building and testing pipelines locally before you pay for cloud infrastructure, for learning how a
+lakehouse works, and for giving agents and notebooks reproducible access to the tables you build.
 
 > **Status.** This is version 0.1.8, the LLM milestone. It adds `ldp search`, which ranks the tables of
 > a lake for some words with no model and no network, `ldp search --table` for the rows of one table,

@@ -40,3 +40,7 @@ prompt or to the request has to be tried by hand with a key of your own.
 make docs        # mkdocs build --strict, the check CI runs
 make serve-docs  # serves the docs on http://127.0.0.1:8000
 ```
+
+Every page of `docs/` has to be in the `nav` of `mkdocs.yml`, and the strict build fails on a page that is not.
+`tests/test_docs_navigation.py` checks the same thing without building the docs, and checks that the mission
+paragraph of the [About](about.md) page is the one at the top of the README and of the docs home.
