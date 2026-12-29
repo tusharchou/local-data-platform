@@ -1,4 +1,4 @@
-"""local-data-platform: a Python API layer for a lakehouse that runs on your laptop.
+"""local-data-platform: a full data platform in a box that runs on your laptop.
 
 Importing the package has no side effects: it configures no logging, sets no
 environment variables and needs no optional dependencies.

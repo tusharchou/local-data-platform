@@ -8,6 +8,38 @@ All notable changes to this project are listed here. The format follows
 
 Work towards 0.1.9 Launch Documentation, see `docs/roadmap.md`.
 
+### Changed
+
+- The docs have one mission. The README, the docs home and the new About page, `docs/about.md`, open with the same
+  paragraph, which says that Local Data Platform is a full data platform in a box that covers the layers that data
+  passes through inside a company. The sentence of the README about who the platform is for lists the four audiences of
+  the About page. The description of the package, the description line of `ldp --help`, the first line of the package
+  docstring and the description of the site say the mission in one line. The change replaces or deletes statements of
+  the mission that disagreed with each other, among them a Python API layer, a toy box for data, personal data mastery
+  and a platform for local data engineering.
+- The docs have one navigation. Every page of `docs/` is in the `nav` of `mkdocs.yml`, once. The tab Contribute Now
+  lists the contributing guide, the development page and the open issues, and the development page moved from
+  `docs/wiki/DEVELOPMENT.md` to `docs/development.md`. A new `validation` block in `mkdocs.yml` makes `make docs` fail
+  on a page that is not in the nav, and `tests/test_docs_navigation.py` checks that, the mission and every link to a
+  Markdown file in the docs, the README, the changelog, the examples, the spark folder and the tools folder, in the test
+  jobs, which have no MkDocs.
+- The docs home no longer has the section Top PRs to Review, which linked to a page of example pull request text.
+
+### Removed
+
+- 24 pages of `docs/` that did not document the platform as it is today. Ten were in no nav, which are `closed_items.md`
+  (a list of recently closed pull requests and issues, written in July 2025), `developer_tooling_update.md`,
+  `pr_description.md` (empty), `pr_reviews.md` and, in `wiki`, `ACTIVE_DOCS_URLS.md`, `BRANCHES.md`, `CONTENTS.md`,
+  `CONTRIBUTING.md`, `PRODUCT_DEVELOPMENT.md` and `RECIPES.md`. Fourteen were in the nav, which are the wiki pages
+  `VISION.md`, `PROJECT_OVERVIEW.md`, `PROBLEM_STATEMENT.md`, `TECHNICAL_SPECIFICATIONS.md`, `PROJECT_STRUCTURE.md` (it
+  names 21 of the 39 modules and packages directly under `src/local_data_platform`) and `GITHUB.md`, the business
+  proposal and marketing analyser pages, the two photo management pages, one of which sketched modules that do not
+  exist, three essays on how to write a Python library, and `plan/ISSUES.md`, which repeated the start of the
+  contributing guide above a table of three example rows. The old URLs of these pages are gone from the docs that are
+  built from main, and no redirects were added.
+- `scripts/fetch_closed_items.py`, whose output path was `docs/closed_items.md`. No make target, workflow or test ran
+  it.
+
 ## [0.1.8] - 2026-12-28
 
 Milestone 0.1.8 LLM, see `docs/roadmap.md`. A person who owns a question and not the SQL can put it to the gold

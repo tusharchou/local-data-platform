@@ -1,6 +1,10 @@
 # Local Data Platform
 
-A modern, modular, and developer-friendly platform for local data engineering, analytics, and experimentation.
+Local Data Platform is a full data platform in a box. It covers the layers that data passes through inside a company,
+from storing and modelling the data to running it on a schedule, serving trusted gold tables, watching them, reporting
+on them, analysing them and answering questions about them in plain English. Apart from the model that answers those
+questions, it runs on a laptop with no server to install, the default setup needs no cloud account, and a pipeline
+config can name a shared catalog and object storage when you need them.
 
 > Want to contribute? Check out the [**Contributing Guide**](contributing.md)!
 
@@ -118,11 +122,3 @@ Most have a demo. These are `make demo-robotics`, `make demo-agent`, `make demo-
 
 The open issues, tagged by status and theme, are listed on [User Issues](user_issues.md). `make generate-docs`
 refreshes that page from the GitHub API.
-
----
-
-## 📋 Top PRs to Review
-
-For project managers and senior contributors, this section highlights key pull requests that are ready for review.
-
-[Review Open Pull Requests](pr_reviews.md)

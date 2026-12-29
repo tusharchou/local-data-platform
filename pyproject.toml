@@ -1,7 +1,7 @@
 [project]
 name = "local-data-platform"
 version = "0.1.8"
-description = "A Python API layer for running a complete Iceberg lakehouse data platform on your laptop."
+description = "A full data platform in a box that runs on your laptop, with your data in Apache Iceberg tables."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
