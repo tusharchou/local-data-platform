@@ -8,6 +8,15 @@ All notable changes to this project are listed here. The format follows
 
 Work towards 0.1.9 Launch Documentation, see `docs/roadmap.md`.
 
+### Added
+
+- `prd/`, a folder outside the docs site that keeps 10 of the 24 pages that the entry under Removed lists, as they were
+  at 0.1.8 and byte for byte. They are the product requirements of the project and the pages that go with them, which
+  are the problem statement, the overview, the vision, the technical specifications, the two pages about the GitHub
+  utility, the business proposal and the marketing analyser, and the photo management use case and sketch.
+  `prd/README.md` has a row for each page that says what it asks for and whether the package does it,
+  `tests/test_prd_folder.py` checks that the rows and the pages agree, and the other 14 pages stay deleted.
+
 ### Changed
 
 - The docs have one mission. The README, the docs home and the new About page, `docs/about.md`, open with the same
